@@ -23,10 +23,6 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "canvas-sketch-util": "^1.10.0",
-    "eventemitter3": "^5.0.1",
-    "nice-color-palettes": "^4.0.0",
-    "stats.js": "^0.17.0",
     "three": "^0.160.0"
   },
   "devDependencies": {

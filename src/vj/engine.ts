@@ -1,0 +1,552 @@
+// WebGL rendering engine shared by the control-room preview and the output window.
+// Pipeline: layers -> render targets -> one composite pass (blend modes, transforms)
+// -> FX pass with feedback (ping-pong) -> grade/master pass to the canvas.
+import * as THREE from 'three'
+import { SHADER_GENS, SHADER_HEADER } from './gen/shaders'
+import { SCENE_GENS, type Scene3D } from './gen/scenes'
+import { LAYER_COUNT, type Frame, type LayerFrame } from './types'
+
+// Shaders output display values directly; keep three.js from converting colours.
+THREE.ColorManagement.enabled = false
+
+const VERT = /* glsl */ `
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+`
+
+const BLEND_GLSL = /* glsl */ `
+vec3 blendMode(vec3 b, vec3 c, float m) {
+  if (m < 0.5) return c;
+  if (m < 1.5) return b + c;
+  if (m < 2.5) return 1.0 - (1.0 - b) * (1.0 - c);
+  if (m < 3.5) return b * c;
+  if (m < 4.5) return abs(b - c);
+  if (m < 5.5) return mix(2.0 * b * c, 1.0 - 2.0 * (1.0 - b) * (1.0 - c), step(0.5, b));
+  if (m < 6.5) return max(b, c);
+  return min(b, c);
+}
+`
+
+function compositeFrag(n: number) {
+  let decl = ''
+  let body = ''
+  for (let i = 0; i < n; i++) {
+    decl += `uniform sampler2D uL${i}; uniform vec4 uT${i}; uniform vec4 uM${i};\n`
+    // uT: scale, rot, x, y ; uM: opacity, blend, mirror, invert
+    body += `
+  if (uM${i}.x > 0.001) {
+    vec2 uv = vUv - 0.5;
+    uv.x *= uAspect;
+    uv -= uT${i}.zw;
+    uv = rot2(-uT${i}.y) * uv;
+    uv /= max(uT${i}.x, 0.01);
+    uv.x /= uAspect;
+    uv += 0.5;
+    float mir = uM${i}.z;
+    if (mod(mir, 2.0) > 0.5) uv.x = uv.x > 0.5 ? 1.0 - uv.x : uv.x;
+    if (mir > 1.5) uv.y = uv.y > 0.5 ? 1.0 - uv.y : uv.y;
+    float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+    vec3 c = texture2D(uL${i}, uv).rgb * inside;
+    if (uM${i}.w > 0.5) c = 1.0 - c;
+    acc = mix(acc, clamp(blendMode(acc, c, uM${i}.y), 0.0, 1.0), uM${i}.x);
+  }`
+  }
+  return /* glsl */ `
+varying vec2 vUv;
+uniform float uAspect;
+${decl}
+${BLEND_GLSL}
+mat2 rot2(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+void main() {
+  vec3 acc = vec3(0.0);
+  ${body}
+  gl_FragColor = vec4(acc, 1.0);
+}`
+}
+
+const FX_FRAG = /* glsl */ `
+varying vec2 vUv;
+uniform sampler2D uComp;
+uniform sampler2D uPrev;
+uniform float uAspect;
+uniform float uTime;
+uniform float uFeedback, uFbZoom, uFbRot, uKaleido, uRgb, uPixel, uGlitch, uMirror;
+#define PI 3.14159265
+float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+mat2 rot2(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+void main() {
+  vec2 uv = vUv;
+  if (mod(uMirror, 2.0) > 0.5) uv.x = uv.x > 0.5 ? 1.0 - uv.x : uv.x;
+  if (uMirror > 1.5) uv.y = uv.y > 0.5 ? 1.0 - uv.y : uv.y;
+  if (uKaleido > 0.001) {
+    vec2 p = (uv - 0.5) * vec2(uAspect, 1.0);
+    float seg = 2.0 + floor(uKaleido * 10.0);
+    float a = atan(p.y, p.x) + uTime * 0.1;
+    float r = length(p);
+    float s = 2.0 * PI / seg;
+    a = mod(a, s);
+    a = abs(a - s * 0.5);
+    p = r * vec2(cos(a), sin(a));
+    uv = p / vec2(uAspect, 1.0) + 0.5;
+    uv = abs(mod(uv + 1.0, 2.0) - 1.0);
+  }
+  if (uPixel > 0.001) {
+    float cells = mix(240.0, 12.0, uPixel);
+    vec2 g = vec2(cells * uAspect, cells);
+    uv = (floor(uv * g) + 0.5) / g;
+  }
+  if (uGlitch > 0.001) {
+    float row = floor(uv.y * 24.0);
+    float tt = floor(uTime * 12.0);
+    float h = h21(vec2(row, tt));
+    if (h < uGlitch * 0.6) uv.x += (h21(vec2(tt, row)) - 0.5) * uGlitch * 0.4;
+  }
+  vec2 off = vec2(uRgb * 0.02, 0.0);
+  vec3 c;
+  c.r = texture2D(uComp, uv + off).r;
+  c.g = texture2D(uComp, uv).g;
+  c.b = texture2D(uComp, uv - off).b;
+  if (uFeedback > 0.001) {
+    vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+    p = rot2((uFbRot - 0.5) * 0.2) * p;
+    p /= 1.0 + (uFbZoom - 0.5) * 0.1;
+    vec2 puv = p / vec2(uAspect, 1.0) + 0.5;
+    vec3 prev = texture2D(uPrev, puv).rgb * uFeedback * 0.98;
+    c = max(c, prev);
+  }
+  gl_FragColor = vec4(c, 1.0);
+}`
+
+const FINAL_FRAG = /* glsl */ `
+varying vec2 vUv;
+uniform sampler2D uSrc;
+uniform float uHueShift, uBright, uContrast, uSat, uPoster, uInvert, uVignette, uFlash, uMaster;
+uniform float uAspect;
+vec3 hueRot(vec3 c, float a) {
+  const vec3 k = vec3(0.57735);
+  float ca = cos(a);
+  return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+void main() {
+  vec3 c = texture2D(uSrc, vUv).rgb;
+  if (uHueShift > 0.001) c = hueRot(c, uHueShift * 6.2831853);
+  c = (c - 0.5) * (uContrast * 2.0) + 0.5 + (uBright - 0.5);
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  c = mix(vec3(l), c, uSat * 2.0);
+  if (uPoster > 0.001) { float lv = mix(16.0, 2.0, uPoster); c = floor(c * lv + 0.5) / lv; }
+  if (uInvert > 0.5) c = 1.0 - c;
+  if (uVignette > 0.001) {
+    vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
+    c *= 1.0 - smoothstep(0.3, 1.0, length(p)) * uVignette;
+  }
+  c = mix(c, vec3(1.0), uFlash);
+  gl_FragColor = vec4(clamp(c, 0.0, 1.0) * uMaster, 1.0);
+}`
+
+const COPY_FRAG = /* glsl */ `
+varying vec2 vUv;
+uniform sampler2D uSrc;
+void main() { gl_FragColor = vec4(texture2D(uSrc, vUv).rgb, 1.0); }
+`
+
+const MEDIA_FRAG = /* glsl */ `
+uniform sampler2D uTex;
+uniform float uTexAspect;
+uniform float uHasTex;
+void main() {
+  vec2 p = vUv - 0.5;
+  float ar = uRes.x / uRes.y;
+  // cover fit
+  if (ar > uTexAspect) p.y *= uTexAspect / ar; else p.x *= ar / uTexAspect;
+  p /= 1.0 + uP.x * 2.0 + uP.w * uAudio.y * 0.5;
+  vec2 uv = p + 0.5;
+  vec3 c = texture2D(uTex, uv).rgb * uHasTex;
+  c = (c - 0.5) * (uP.z * 2.0) + 0.5;
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  if (uP.y > 0.001) c *= smoothstep(uP.y - 0.05, uP.y + 0.05, l);
+  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}`
+
+const TEXT_FRAG = /* glsl */ `
+uniform sampler2D uTex;
+uniform float uTexAspect;
+void main() {
+  vec2 p = centered();
+  float s = 0.3 + uP.x * 1.6;
+  s *= 1.0 + uBeat * uP.y * 0.3;
+  p.x += uTime * uP.z * 0.5;
+  p.y += sin(uTime * 3.0 + p.x * 6.0) * uP.w * 0.08;
+  vec2 box = vec2(uTexAspect, 1.0) * s * 0.25;
+  vec2 uv = p / (2.0 * box) + 0.5;
+  if (uP.z > 0.001) uv.x = fract(uv.x);
+  float a = texture2D(uTex, uv).a * step(0.0, uv.y) * step(uv.y, 1.0) * step(0.0, uv.x) * step(uv.x, 1.0);
+  gl_FragColor = vec4(pal(uv.x * 0.2) * a, 1.0);
+}`
+
+interface MediaItem {
+  el: HTMLVideoElement | HTMLImageElement
+  tex: THREE.Texture
+  aspect: number
+  kind: 'video' | 'image'
+}
+
+export interface EngineOptions {
+  /** Draw layer thumbnails under the program monitor (control room). */
+  thumbs?: boolean
+  preserve?: boolean
+}
+
+export class Engine {
+  readonly renderer: THREE.WebGLRenderer
+  private cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
+  private quadScene = new THREE.Scene()
+  private quad: THREE.Mesh
+  private layerRT: THREE.WebGLRenderTarget[] = []
+  private compRT: THREE.WebGLRenderTarget
+  private fbRT: THREE.WebGLRenderTarget[]
+  private fbIndex = 0
+  private genMats = new Map<string, THREE.ShaderMaterial>()
+  private compMat: THREE.ShaderMaterial
+  private fxMat: THREE.ShaderMaterial
+  private finalMat: THREE.ShaderMaterial
+  private copyMat: THREE.ShaderMaterial
+  private mediaMat: THREE.ShaderMaterial
+  private textMat: THREE.ShaderMaterial
+  private fftTex: THREE.DataTexture
+  private fftData = new Uint8Array(256 * 2)
+  private scenes: (null | { id: string; s: Scene3D })[] = new Array(LAYER_COUNT).fill(null)
+  private media = new Map<string, MediaItem>()
+  private webcam: MediaItem | null = null
+  private webcamPending = false
+  private texts: ({ text: string; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture } | null)[] = new Array(LAYER_COUNT).fill(null)
+  private w = 1280
+  private h = 720
+  private cssW = 1280
+  private cssH = 720
+  private aspect = 16 / 9
+  private opts: EngineOptions
+  onWebcamError: ((e: Error) => void) | null = null
+
+  constructor(canvas: HTMLCanvasElement, opts: EngineOptions = {}) {
+    this.opts = opts
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: false,
+      alpha: false,
+      preserveDrawingBuffer: !!opts.preserve,
+      powerPreference: 'high-performance'
+    })
+    this.renderer.autoClear = false // we clear explicitly; several viewports share the canvas
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace
+    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2))
+    this.quad.frustumCulled = false
+    this.quadScene.add(this.quad)
+
+    this.fftTex = new THREE.DataTexture(this.fftData, 256, 2, THREE.RedFormat, THREE.UnsignedByteType)
+    this.fftTex.magFilter = THREE.LinearFilter
+    this.fftTex.minFilter = THREE.LinearFilter
+    this.fftTex.needsUpdate = true
+
+    const rtOpts = { depthBuffer: true, stencilBuffer: false, type: THREE.UnsignedByteType }
+    for (let i = 0; i < LAYER_COUNT; i++) this.layerRT.push(new THREE.WebGLRenderTarget(this.w, this.h, rtOpts))
+    this.compRT = new THREE.WebGLRenderTarget(this.w, this.h, { depthBuffer: false })
+    this.fbRT = [0, 1].map(() => new THREE.WebGLRenderTarget(this.w, this.h, { depthBuffer: false }))
+
+    const uniforms: Record<string, THREE.IUniform> = { uAspect: { value: 16 / 9 } }
+    for (let i = 0; i < LAYER_COUNT; i++) {
+      uniforms[`uL${i}`] = { value: this.layerRT[i].texture }
+      uniforms[`uT${i}`] = { value: new THREE.Vector4(1, 0, 0, 0) }
+      uniforms[`uM${i}`] = { value: new THREE.Vector4(0, 0, 0, 0) }
+    }
+    this.compMat = this.mat(compositeFrag(LAYER_COUNT), uniforms)
+    this.fxMat = this.mat(FX_FRAG, {
+      uComp: { value: this.compRT.texture }, uPrev: { value: null }, uAspect: { value: 16 / 9 }, uTime: { value: 0 },
+      uFeedback: { value: 0 }, uFbZoom: { value: 0.5 }, uFbRot: { value: 0.5 }, uKaleido: { value: 0 }, uRgb: { value: 0 },
+      uPixel: { value: 0 }, uGlitch: { value: 0 }, uMirror: { value: 0 }
+    })
+    this.finalMat = this.mat(FINAL_FRAG, {
+      uSrc: { value: null }, uHueShift: { value: 0 }, uBright: { value: 0.5 }, uContrast: { value: 0.5 }, uSat: { value: 0.5 },
+      uPoster: { value: 0 }, uInvert: { value: 0 }, uVignette: { value: 0 }, uFlash: { value: 0 }, uMaster: { value: 1 }, uAspect: { value: 16 / 9 }
+    })
+    this.copyMat = this.mat(COPY_FRAG, { uSrc: { value: null } })
+    this.mediaMat = this.genMat(MEDIA_FRAG, { uTex: { value: null }, uTexAspect: { value: 1 }, uHasTex: { value: 0 } })
+    this.textMat = this.genMat(TEXT_FRAG, { uTex: { value: null }, uTexAspect: { value: 4 } })
+    for (const g of SHADER_GENS) this.genMats.set(g.id, this.genMat(g.body, {}))
+  }
+
+  private mat(frag: string, uniforms: Record<string, THREE.IUniform>) {
+    return new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: frag, uniforms, depthTest: false, depthWrite: false })
+  }
+
+  private genMat(body: string, extra: Record<string, THREE.IUniform>) {
+    return this.mat(SHADER_HEADER + body, {
+      uTime: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uP: { value: new THREE.Vector4() },
+      uHue: { value: 0 }, uSat: { value: 1 }, uAudio: { value: new THREE.Vector4() }, uBeat: { value: 0 },
+      uSeed: { value: 0 }, uFFT: { value: this.fftTex }, ...extra
+    })
+  }
+
+  /** Force-compile every shader up front so switching generators live does not stutter. */
+  warmup() {
+    const all = [...this.genMats.values(), this.mediaMat, this.textMat, this.compMat, this.fxMat, this.finalMat, this.copyMat]
+    for (const m of all) {
+      this.quad.material = m
+      this.renderer.compile(this.quadScene, this.cam)
+    }
+  }
+
+  /** Set canvas CSS size and internal render resolution (scale = fraction of device pixels). */
+  setSize(cssW: number, cssH: number, scale = 1) {
+    this.cssW = Math.max(1, cssW)
+    this.cssH = Math.max(1, cssH)
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    this.renderer.setPixelRatio(dpr)
+    this.renderer.setSize(this.cssW, this.cssH, false)
+    const prog = this.programRect()
+    this.w = Math.max(16, Math.round(prog.w * dpr * scale))
+    this.h = Math.max(16, Math.round(prog.h * dpr * scale))
+    this.aspect = prog.w / prog.h
+    for (const rt of [...this.layerRT, this.compRT, ...this.fbRT]) rt.setSize(this.w, this.h)
+  }
+
+  /** In thumbnail mode the program monitor sits on top and six layer monitors below it. */
+  programRect() {
+    if (!this.opts.thumbs) return { x: 0, y: 0, w: this.cssW, h: this.cssH }
+    const thumbH = this.cssW / LAYER_COUNT / (16 / 9)
+    return { x: 0, y: thumbH + 4, w: this.cssW, h: Math.max(1, this.cssH - thumbH - 4) }
+  }
+
+  // ---- media ----
+  addMedia(id: string, blob: Blob) {
+    if (this.media.has(id)) return
+    const url = URL.createObjectURL(blob)
+    if (blob.type.startsWith('video')) {
+      const v = document.createElement('video')
+      v.src = url; v.loop = true; v.muted = true; v.playsInline = true; v.crossOrigin = 'anonymous'
+      v.play().catch(() => {})
+      const tex = new THREE.VideoTexture(v)
+      const item: MediaItem = { el: v, tex, aspect: 16 / 9, kind: 'video' }
+      v.addEventListener('loadedmetadata', () => { item.aspect = v.videoWidth / v.videoHeight || 16 / 9 })
+      this.media.set(id, item)
+    } else {
+      const img = new Image()
+      const tex = new THREE.Texture(img)
+      const item: MediaItem = { el: img, tex, aspect: 1, kind: 'image' }
+      img.onload = () => { item.aspect = img.naturalWidth / img.naturalHeight; tex.needsUpdate = true }
+      img.src = url
+      this.media.set(id, item)
+    }
+  }
+
+  removeMedia(id: string) {
+    const m = this.media.get(id)
+    if (!m) return
+    m.tex.dispose()
+    if (m.kind === 'video') (m.el as HTMLVideoElement).pause()
+    URL.revokeObjectURL(m.el.src)
+    this.media.delete(id)
+  }
+
+  syncVideo(id: string, time: number) {
+    const m = this.media.get(id)
+    if (m?.kind === 'video') {
+      const v = m.el as HTMLVideoElement
+      if (Math.abs(v.currentTime - time) > 0.15) v.currentTime = time
+      if (v.paused) v.play().catch(() => {})
+    }
+  }
+
+  videoTime(id: string): number | null {
+    const m = this.media.get(id)
+    return m?.kind === 'video' ? (m.el as HTMLVideoElement).currentTime : null
+  }
+
+  private ensureWebcam() {
+    if (this.webcam || this.webcamPending) return
+    this.webcamPending = true
+    navigator.mediaDevices?.getUserMedia({ video: { width: 1280, height: 720 }, audio: false }).then((stream) => {
+      const v = document.createElement('video')
+      v.srcObject = stream; v.muted = true; v.playsInline = true
+      v.play().catch(() => {})
+      const item: MediaItem = { el: v, tex: new THREE.VideoTexture(v), aspect: 16 / 9, kind: 'video' }
+      v.addEventListener('loadedmetadata', () => { item.aspect = v.videoWidth / v.videoHeight || 16 / 9 })
+      this.webcam = item
+    }).catch((e) => { this.onWebcamError?.(e) }).finally(() => { this.webcamPending = false })
+  }
+
+  private textTexture(i: number, text: string) {
+    let t = this.texts[i]
+    if (t && t.text === text) return t
+    if (!t) {
+      const canvas = document.createElement('canvas')
+      canvas.width = 2048; canvas.height = 256
+      t = { text: '', canvas, tex: new THREE.CanvasTexture(canvas) }
+      this.texts[i] = t
+    }
+    const ctx = t.canvas.getContext('2d')!
+    ctx.clearRect(0, 0, 2048, 256)
+    ctx.fillStyle = '#fff'
+    ctx.font = '900 200px "Helvetica Neue", Arial, sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(text || ' ', 1024, 135, 2000)
+    t.text = text
+    t.tex.needsUpdate = true
+    return t
+  }
+
+  // ---- rendering ----
+  private drawQuad(m: THREE.Material, target: THREE.WebGLRenderTarget | null) {
+    this.quad.material = m
+    this.renderer.setRenderTarget(target)
+    this.renderer.render(this.quadScene, this.cam)
+  }
+
+  private setGenUniforms(m: THREE.ShaderMaterial, l: LayerFrame, f: Frame) {
+    const u = m.uniforms
+    u.uTime.value = l.time
+    u.uRes.value.set(this.w, this.h)
+    u.uP.value.set(l.p[0], l.p[1], l.p[2], l.p[3])
+    u.uHue.value = l.hue
+    u.uSat.value = l.sat
+    u.uAudio.value.set(f.audio.level, f.audio.bass, f.audio.mid, f.audio.high)
+    u.uBeat.value = f.audio.beat
+    u.uSeed.value = l.seed
+  }
+
+  private renderLayer(i: number, l: LayerFrame, f: Frame) {
+    const rt = this.layerRT[i]
+    const shader = this.genMats.get(l.gen)
+    if (shader) {
+      this.setGenUniforms(shader, l, f)
+      this.drawQuad(shader, rt)
+      return
+    }
+    const sceneDef = SCENE_GENS.find((s) => s.id === l.gen)
+    if (sceneDef) {
+      let slot = this.scenes[i]
+      if (!slot || slot.id !== l.gen) {
+        slot?.s.dispose()
+        slot = { id: l.gen, s: sceneDef.create() }
+        this.scenes[i] = slot
+      }
+      slot.s.update(l, f.audio, f.fft, this.aspect)
+      this.renderer.setRenderTarget(rt)
+      this.renderer.setClearColor(0x000000, 1)
+      this.renderer.clear()
+      this.renderer.render(slot.s.scene, slot.s.camera)
+      return
+    }
+    if (l.gen === 'media' || l.gen === 'webcam') {
+      let item: MediaItem | null | undefined = null
+      if (l.gen === 'webcam') { this.ensureWebcam(); item = this.webcam } else item = this.media.get(l.mediaId)
+      const m = this.mediaMat
+      this.setGenUniforms(m, l, f)
+      m.uniforms.uTex.value = item?.tex ?? null
+      m.uniforms.uHasTex.value = item ? 1 : 0
+      m.uniforms.uTexAspect.value = item?.aspect ?? 1
+      this.drawQuad(m, rt)
+      return
+    }
+    if (l.gen === 'text') {
+      const t = this.textTexture(i, l.text)
+      const m = this.textMat
+      this.setGenUniforms(m, l, f)
+      m.uniforms.uTex.value = t.tex
+      m.uniforms.uTexAspect.value = 8
+      this.drawQuad(m, rt)
+      return
+    }
+    // unknown/empty
+    this.renderer.setRenderTarget(rt)
+    this.renderer.setClearColor(0x000000, 1)
+    this.renderer.clear()
+  }
+
+  render(f: Frame) {
+    const r = this.renderer
+    const prog = this.programRect()
+    if (!f.freeze) {
+      this.fftData.set(f.fft.subarray(0, 512))
+      this.fftTex.needsUpdate = true
+      // free 3D scenes of layers that changed away
+      f.layers.forEach((l, i) => {
+        const s = this.scenes[i]
+        if (s && s.id !== l.gen) { s.s.dispose(); this.scenes[i] = null }
+      })
+
+      const cu = this.compMat.uniforms
+      cu.uAspect.value = this.aspect
+      f.layers.forEach((l, i) => {
+        const active = l.on && l.opacity > 0.001 && l.gen !== ''
+        // the control room also renders faded-out layers so their thumbnails stay live
+        if (active || (this.opts.thumbs && l.on && l.alpha > 0.001)) this.renderLayer(i, l, f)
+        cu[`uT${i}`].value.set(l.scale, l.rot, l.x, l.y)
+        cu[`uM${i}`].value.set(active ? l.opacity : 0, l.blend, l.mirror, l.invert)
+      })
+      this.drawQuad(this.compMat, this.compRT)
+
+      const fx = f.fx
+      const prev = this.fbRT[this.fbIndex]
+      const next = this.fbRT[1 - this.fbIndex]
+      const u = this.fxMat.uniforms
+      u.uPrev.value = prev.texture
+      u.uAspect.value = this.aspect
+      u.uTime.value = f.t
+      u.uFeedback.value = fx.feedback
+      u.uFbZoom.value = fx.fbZoom
+      u.uFbRot.value = fx.fbRot
+      u.uKaleido.value = fx.kaleido
+      u.uRgb.value = fx.rgb
+      u.uPixel.value = fx.pixel
+      u.uGlitch.value = fx.glitch
+      u.uMirror.value = fx.mirror
+      this.drawQuad(this.fxMat, next)
+      this.fbIndex = 1 - this.fbIndex
+    }
+
+    const src = this.fbRT[this.fbIndex]
+    const fu = this.finalMat.uniforms
+    fu.uSrc.value = src.texture
+    fu.uHueShift.value = f.fx.hueShift
+    fu.uBright.value = f.fx.bright
+    fu.uContrast.value = f.fx.contrast
+    fu.uSat.value = f.fx.saturation
+    fu.uPoster.value = f.fx.posterize
+    fu.uInvert.value = f.fx.invert
+    fu.uVignette.value = f.fx.vignette
+    fu.uFlash.value = f.blackout ? 0 : f.fx.flash
+    fu.uMaster.value = f.blackout ? 0 : f.master
+    fu.uAspect.value = this.aspect
+
+    r.setRenderTarget(null)
+    r.setScissorTest(false)
+    r.setClearColor(0x050505, 1)
+    r.clear()
+    // canvas coordinates: y from bottom
+    const H = this.cssH
+    r.setViewport(prog.x, H - prog.y - prog.h, prog.w, prog.h)
+    this.quad.material = this.finalMat
+    r.render(this.quadScene, this.cam)
+
+    if (this.opts.thumbs) {
+      const tw = this.cssW / LAYER_COUNT
+      const th = prog.y - 4
+      for (let i = 0; i < LAYER_COUNT; i++) {
+        r.setViewport(i * tw + 1, H - th, tw - 2, th)
+        const l = f.layers[i]
+        this.copyMat.uniforms.uSrc.value = l && l.gen && l.on && l.alpha > 0.001 ? this.layerRT[i].texture : null
+        if (!this.copyMat.uniforms.uSrc.value) continue
+        this.quad.material = this.copyMat
+        r.render(this.quadScene, this.cam)
+      }
+    }
+    r.setViewport(0, 0, this.cssW, this.cssH)
+  }
+
+  dispose() {
+    this.scenes.forEach((s) => s?.s.dispose())
+    for (const id of [...this.media.keys()]) this.removeMedia(id)
+    this.renderer.dispose()
+  }
+}

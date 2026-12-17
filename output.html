@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3DSoundViz VJ — Output</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #overlay {
+      position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      font: 600 18px/1.4 system-ui, sans-serif; color: #fff; background: rgba(0,0,0,.6);
+      padding: 14px 22px; border-radius: 8px; transition: opacity .4s; pointer-events: none; text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="out"></canvas>
+  <div id="overlay"></div>
+  <script type="module" src="./src/vj/output/main.ts"></script>
+</body>
+</html>
