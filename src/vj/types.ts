@@ -1,0 +1,159 @@
+// Shared types between the control room and the output window.
+
+export const LAYER_COUNT = 6
+export const CLIP_COUNT = 16
+
+export type BlendMode = 'normal' | 'add' | 'screen' | 'multiply' | 'difference' | 'overlay' | 'lighten' | 'darken'
+export const BLEND_MODES: BlendMode[] = ['normal', 'add', 'screen', 'multiply', 'difference', 'overlay', 'lighten', 'darken']
+
+export type ModSource = 'none' | 'level' | 'bass' | 'mid' | 'high' | 'beat' | 'lfo1' | 'lfo2' | 'random'
+export const MOD_SOURCES: ModSource[] = ['none', 'level', 'bass', 'mid', 'high', 'beat', 'lfo1', 'lfo2', 'random']
+
+export interface Mod {
+  src: ModSource
+  amt: number // -1..1
+}
+
+/** A parameter value with its modulation. */
+export interface Param {
+  v: number // base value 0..1
+  mod: Mod
+}
+
+export interface LayerState {
+  gen: string // generator id ('' = empty)
+  mediaId: string // for media generators
+  text: string // for text generator
+  opacity: number
+  blend: BlendMode
+  group: 'A' | 'B'
+  mute: boolean
+  solo: boolean
+  speed: number // 0..1 maps to 0..4x
+  p: Param[] // 4 generator params
+  hue: Param // colour hue
+  sat: number
+  scale: Param
+  rot: Param
+  x: number
+  y: number
+  mirror: 0 | 1 | 2 | 3 // none, h, v, both
+  invert: boolean
+}
+
+export interface FxState {
+  feedback: Param
+  fbZoom: number // 0..1, 0.5 = none
+  fbRot: number // 0..1, 0.5 = none
+  kaleido: Param // 0 = off
+  rgb: Param
+  pixel: Param
+  glitch: Param
+  hueShift: Param
+  bright: number // 0..1, 0.5 neutral
+  contrast: number
+  saturation: number
+  posterize: number
+  invert: boolean
+  mirror: 0 | 1 | 2 | 3
+  vignette: number
+  strobe: boolean
+  strobeDiv: number // beats per flash: 0.25, 0.5, 1, 2
+}
+
+export interface LfoState {
+  shape: 'sine' | 'tri' | 'saw' | 'square' | 'random'
+  beats: number // period in beats
+}
+
+export interface Scene {
+  layers: LayerState[]
+  fx: FxState
+}
+
+export interface ClipSlot {
+  name: string
+  scene: Scene | null
+  thumb: string | null // data url
+}
+
+export interface ShowState {
+  scene: Scene
+  crossfade: number // 0 = A, 1 = B
+  master: number
+  blackout: boolean
+  freeze: boolean
+  bpm: number
+  autoBpm: boolean
+  lfo: [LfoState, LfoState]
+  selected: number
+  clips: ClipSlot[]
+  transition: number // seconds for clip fades
+  outScale: number // output resolution scale
+}
+
+/** Audio analysis snapshot (0..1). */
+export interface AudioFrame {
+  level: number
+  bass: number
+  mid: number
+  high: number
+  beat: number // pulse decaying from 1 at each beat
+  fft: Uint8Array // 256 spectrum + 256 waveform
+}
+
+/** Fully resolved values for one layer, ready to render. */
+export interface LayerFrame {
+  on: boolean
+  gen: string
+  mediaId: string
+  text: string
+  time: number
+  opacity: number // effective (after mute/solo/crossfader)
+  alpha: number // layer fader alone, used for preview thumbnails
+  blend: number
+  group: number
+  p: [number, number, number, number]
+  hue: number
+  sat: number
+  scale: number
+  rot: number
+  x: number
+  y: number
+  mirror: number
+  invert: number
+  seed: number
+}
+
+export interface FxFrame {
+  feedback: number
+  fbZoom: number
+  fbRot: number
+  kaleido: number
+  rgb: number
+  pixel: number
+  glitch: number
+  hueShift: number
+  bright: number
+  contrast: number
+  saturation: number
+  posterize: number
+  invert: number
+  mirror: number
+  vignette: number
+  flash: number
+}
+
+/** Everything the renderer needs for one frame. Sent to the output window each tick. */
+export interface Frame {
+  t: number
+  beatPhase: number
+  layers: LayerFrame[]
+  fx: FxFrame
+  crossfade: number
+  master: number
+  blackout: boolean
+  freeze: boolean
+  audio: { level: number; bass: number; mid: number; high: number; beat: number }
+  fft: Uint8Array
+}

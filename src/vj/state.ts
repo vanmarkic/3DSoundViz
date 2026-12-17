@@ -1,0 +1,178 @@
+// Show state defaults, persistence helpers, and modulation -> Frame resolution.
+import { genById } from './gen'
+import type { Clock } from './clock'
+import {
+  BLEND_MODES, CLIP_COUNT, LAYER_COUNT,
+  type FxState, type Frame, type LayerState, type Mod, type Param, type Scene, type ShowState
+} from './types'
+
+const P = (v: number, src: Mod['src'] = 'none', amt = 0): Param => ({ v, mod: { src, amt } })
+
+export function makeLayer(gen = '', group: 'A' | 'B' = 'A'): LayerState {
+  const g = genById(gen)
+  const d = g?.defaults ?? [0.5, 0.5, 0.5, 0.5]
+  return {
+    gen, mediaId: '', text: 'VJ', opacity: gen ? 1 : 0, blend: 'normal', group, mute: false, solo: false, speed: 0.5,
+    p: d.map((v) => P(v)), hue: P(Math.random()), sat: 0.85, scale: P(0.5), rot: P(0.5), x: 0.5, y: 0.5, mirror: 0, invert: false
+  }
+}
+
+export function setGenerator(l: LayerState, gen: string) {
+  const g = genById(gen)
+  l.gen = gen
+  if (g) l.p = g.defaults.map((v) => P(v))
+  if (l.opacity === 0) l.opacity = 1
+}
+
+export function defaultFx(): FxState {
+  return {
+    feedback: P(0), fbZoom: 0.55, fbRot: 0.5, kaleido: P(0), rgb: P(0), pixel: P(0), glitch: P(0), hueShift: P(0),
+    bright: 0.5, contrast: 0.5, saturation: 0.5, posterize: 0, invert: false, mirror: 0, vignette: 0.3, strobe: false, strobeDiv: 1
+  }
+}
+
+export function defaultScene(): Scene {
+  const layers: LayerState[] = []
+  for (let i = 0; i < LAYER_COUNT; i++) layers.push(makeLayer('', i < 3 ? 'A' : 'B'))
+  layers[0] = makeLayer('tunnel', 'A')
+  layers[0].p[3] = P(0.6)
+  layers[0].hue = P(0.62)
+  layers[1] = makeLayer('bars', 'A')
+  layers[1].blend = 'screen'
+  layers[1].opacity = 0.8
+  layers[1].hue = P(0.02)
+  layers[3] = makeLayer('blocks', 'B')
+  layers[3].hue = P(0.0)
+  layers[4] = makeLayer('scope', 'B')
+  layers[4].blend = 'add'
+  layers[4].hue = P(0.45)
+  return { layers, fx: defaultFx() }
+}
+
+export function defaultShow(): ShowState {
+  return {
+    scene: defaultScene(), crossfade: 0, master: 1, blackout: false, freeze: false, bpm: 120, autoBpm: true,
+    lfo: [{ shape: 'sine', beats: 4 }, { shape: 'saw', beats: 1 }], selected: 0,
+    clips: Array.from({ length: CLIP_COUNT }, (_, i) => ({ name: `Clip ${i + 1}`, scene: null, thumb: null })),
+    transition: 0, outScale: 1
+  }
+}
+
+const KEY = 'vj3d.show.v1'
+
+export function saveShow(s: ShowState) {
+  try { localStorage.setItem(KEY, JSON.stringify(s)) } catch { /* quota: ignore */ }
+}
+
+/** Fill in fields missing from older or hand-edited saves. */
+export function normalizeShow(raw: any): ShowState {
+  const d = defaultShow()
+  const s: ShowState = { ...d, ...raw }
+  s.scene = normalizeScene(raw?.scene ?? d.scene)
+  s.lfo = (raw?.lfo?.length === 2 ? raw.lfo : d.lfo) as ShowState['lfo']
+  s.clips = d.clips.map((c, i) => {
+    const r = raw?.clips?.[i]
+    return r ? { name: r.name ?? c.name, scene: r.scene ? normalizeScene(r.scene) : null, thumb: r.thumb ?? null } : c
+  })
+  s.freeze = false
+  s.blackout = false
+  return s
+}
+
+export function normalizeScene(raw: any): Scene {
+  const layers: LayerState[] = []
+  for (let i = 0; i < LAYER_COUNT; i++) {
+    const base = makeLayer('', i < 3 ? 'A' : 'B')
+    const r = raw?.layers?.[i]
+    layers.push(r ? { ...base, ...r, p: (r.p?.length === 4 ? r.p : base.p) } : base)
+  }
+  return { layers, fx: { ...defaultFx(), ...(raw?.fx ?? {}) } }
+}
+
+export function loadShow(): ShowState | null {
+  try {
+    const raw = localStorage.getItem(KEY)
+    return raw ? normalizeShow(JSON.parse(raw)) : null
+  } catch { return null }
+}
+
+export const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x))
+
+/** Interpolate every number in b toward a target (used for clip transitions). */
+export function lerpInto(cur: any, from: any, to: any, k: number) {
+  for (const key of Object.keys(to)) {
+    const t = to[key], f = from?.[key]
+    if (typeof t === 'number' && typeof f === 'number') cur[key] = f + (t - f) * k
+    else if (t && typeof t === 'object' && cur[key] && typeof cur[key] === 'object') lerpInto(cur[key], f, t, k)
+  }
+}
+
+export interface ModInputs {
+  level: number; bass: number; mid: number; high: number; beat: number; lfo1: number; lfo2: number; random: number
+}
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v))
+
+export function resolve(p: Param, m: ModInputs, wrap = false) {
+  const src = p.mod.src === 'none' ? 0 : (m as any)[p.mod.src] ?? 0
+  const v = p.v + p.mod.amt * src
+  return wrap ? v - Math.floor(v) : clamp01(v)
+}
+
+export function buildFrame(
+  show: ShowState, m: ModInputs, clock: Clock, t: number, layerTimes: number[],
+  audio: { level: number; bass: number; mid: number; high: number }, fft: Uint8Array
+): Frame {
+  const { scene } = show
+  const anySolo = scene.layers.some((l) => l.solo && l.gen)
+  const xf = show.crossfade
+  const wA = Math.min(1, 2 * (1 - xf))
+  const wB = Math.min(1, 2 * xf)
+  const layers = scene.layers.map((l, i) => {
+    const on = !!l.gen && !l.mute && (!anySolo || l.solo)
+    const gw = l.group === 'A' ? wA : wB
+    return {
+      on,
+      gen: l.gen,
+      mediaId: l.mediaId,
+      text: l.text,
+      time: layerTimes[i],
+      opacity: on ? l.opacity * gw : 0,
+      alpha: on ? l.opacity : 0,
+      blend: Math.max(0, BLEND_MODES.indexOf(l.blend)),
+      group: l.group === 'A' ? 0 : 1,
+      p: l.p.map((p) => resolve(p, m)) as [number, number, number, number],
+      hue: resolve(l.hue, m, true),
+      sat: l.sat,
+      scale: Math.pow(2, (resolve(l.scale, m) - 0.5) * 4),
+      rot: (resolve(l.rot, m) - 0.5) * Math.PI * 2,
+      x: (l.x - 0.5) * 2,
+      y: (l.y - 0.5) * 2,
+      mirror: l.mirror,
+      invert: l.invert ? 1 : 0,
+      seed: (i + 1) * 0.137
+    }
+  })
+  const fx = scene.fx
+  const flash = fx.strobe ? ((clock.beats / fx.strobeDiv) % 1 < 0.15 ? 1 : 0) : 0
+  return {
+    t,
+    beatPhase: clock.phase,
+    layers,
+    fx: {
+      feedback: resolve(fx.feedback, m), fbZoom: fx.fbZoom, fbRot: fx.fbRot, kaleido: resolve(fx.kaleido, m),
+      rgb: resolve(fx.rgb, m), pixel: resolve(fx.pixel, m), glitch: resolve(fx.glitch, m), hueShift: resolve(fx.hueShift, m, true),
+      bright: fx.bright, contrast: fx.contrast, saturation: fx.saturation, posterize: fx.posterize,
+      invert: fx.invert ? 1 : 0, mirror: fx.mirror, vignette: fx.vignette, flash
+    },
+    crossfade: xf,
+    master: show.master,
+    blackout: show.blackout,
+    freeze: show.freeze,
+    audio: { level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high, beat: m.beat },
+    fft
+  }
+}
+
+/** Layer clock speed multiplier from the 0..1 speed knob (0.5 = 1x, 1 = 4x). */
+export const speedRate = (s: number) => 4 * s * s
