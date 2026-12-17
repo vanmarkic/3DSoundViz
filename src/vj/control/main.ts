@@ -7,7 +7,7 @@ import { Midi } from '../midi'
 import { putMedia, deleteMedia, allMedia } from '../store'
 import { GENERATORS, genById } from '../gen'
 import {
-  buildFrame, clone, defaultShow, lerpInto, loadShow, makeLayer, normalizeShow, saveShow, setGenerator, speedRate,
+  buildFrame, clone, defaultShow, lerpInto, randomizeLayer, randomizeScene, loadShow, makeLayer, normalizeShow, saveShow, setGenerator, speedRate,
   type ModInputs
 } from '../state'
 import { BLEND_MODES, CLIP_COUNT, LAYER_COUNT, type Frame, type LayerState, type Scene, type ShowState } from '../types'
@@ -30,6 +30,10 @@ let outWin: Window | null = null
 let lastFrame: Frame | null = null
 let uiDirty = false
 let previewScale = parseFloat(localStorage.getItem('vj3d.preview') ?? '0.75')
+let pendingClip: { i: number; at: number } | null = null
+let xfAnim: { from: number; to: number; b0: number; beats: number } | null = null
+let lastAutoBar = -1
+let lastAutoClip = -1
 let transition: { from: Scene; to: Scene; t0: number; dur: number } | null = null
 
 const L = () => show.scene.layers[show.selected]
@@ -274,7 +278,15 @@ function renderClips() {
   clipsEl.innerHTML = ''
   clipsEl.append(el('div', { class: 'clips-head' },
     el('span', {}, 'Clip bank — click: recall · shift-click: store · alt-click: clear'),
-    el('span', { class: 'trans' }, slider({ label: 'Fade', get: () => show.transition / 8, set: (v) => (show.transition = v * 8), fmt: (v) => `${(v * 8).toFixed(1)}s`, def: 0, cls: 'mini', id: 'transition' }))))
+    el('span', { class: 'trans' }, slider({ label: 'Fade', get: () => show.transition / 8, set: (v) => (show.transition = v * 8), fmt: (v) => `${(v * 8).toFixed(1)}s`, def: 0, cls: 'mini', id: 'transition' }))),
+    el('div', { class: 'row auto-row' },
+      el('span', { class: 'lbl' }, 'Launch'),
+      select([{ v: 0, l: 'now' }, { v: 1, l: 'next beat' }, { v: 4, l: 'next bar' }], () => show.quantize, (v) => (show.quantize = v)),
+      toggle('AUTOPILOT', () => show.autopilot.on, (v) => { show.autopilot.on = v; lastAutoBar = Math.floor(clock.beats / 4) }, 'autopilot', 'auto'),
+      el('span', { class: 'lbl' }, 'every'),
+      select([2, 4, 8, 16, 32].map((b) => ({ v: b, l: `${b} bars` })), () => show.autopilot.bars, (v) => (show.autopilot.bars = v)),
+      select([{ v: 'random', l: 'random looks' }, { v: 'clips', l: 'stored clips' }] as const, () => show.autopilot.mode, (v) => (show.autopilot.mode = v)),
+      button('Random look (N)', () => randomLook(false), 'randomlook')))
   const grid = el('div', { class: 'clip-grid' })
   show.clips.forEach((c, i) => {
     const b = el('button', { class: `clip ${c.scene ? 'full' : ''}`, title: c.name },
@@ -297,6 +309,22 @@ function renderClips() {
   showMidiMapped()
 }
 
+function markPending() {
+  clipsEl.querySelectorAll('.clip').forEach((b, k) => b.classList.toggle('pending', pendingClip?.i === k))
+}
+
+/** Off-air group = the one the crossfader is away from. */
+const offAir = (): 'A' | 'B' => (show.crossfade < 0.5 ? 'B' : 'A')
+
+/** Build a random look on the off-air group, then (optionally) crossfade to it over `beats`. */
+function randomLook(fade: boolean, beats = 4) {
+  const g = offAir()
+  randomizeScene(show.scene, g)
+  rebuildAll(false)
+  if (fade) xfAnim = { from: show.crossfade, to: g === 'B' ? 1 : 0, b0: clock.beats, beats }
+  else toast(`New random look on group ${g} (off air). Crossfade to show it.`)
+}
+
 function grabThumb(): string | null {
   const r = engine.programRect()
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -315,9 +343,18 @@ function storeClip(i: number) {
   persist()
 }
 
-function recallClip(i: number) {
+/** Launch a clip, waiting for the next beat or bar when quantize is on. */
+function recallClip(i: number, now = false) {
   const c = show.clips[i]
   if (!c.scene) return
+  if (!now && show.quantize > 0) {
+    const q = show.quantize
+    pendingClip = { i, at: Math.ceil((clock.beats + 0.001) / q) * q }
+    markPending()
+    return
+  }
+  pendingClip = null
+  markPending()
   const target = clone(c.scene)
   if (show.transition > 0.05) {
     // switch generators now, fade numbers over the transition time
@@ -430,7 +467,10 @@ function renderLayerTab() {
     }
     lib.append(row)
   }
-  lib.append(el('div', { class: 'lib-row' }, button('Clear layer', () => {
+  lib.append(el('div', { class: 'lib-row' }, button('🎲 Random layer', () => {
+    randomizeLayer(L()); if (L().opacity === 0) L().opacity = 1
+    renderInspector(); refreshAll()
+  }, `L${i + 1}.random`, 'small'), button('Clear layer', () => {
     const grp = L().group
     show.scene.layers[i] = makeLayer('', grp)
     renderInspector(); refreshAll()
@@ -582,6 +622,7 @@ function registerMidiTargets() {
     midi.register(`${n}.speed`, { set: (v) => { l().speed = v; markDirty() } })
     midi.register(`${n}.mute`, { trigger: () => { l().mute = !l().mute; markDirty() }, set: (v) => { l().mute = v > 0.5; markDirty() } })
     midi.register(`${n}.solo`, { trigger: () => { l().solo = !l().solo; markDirty() } })
+    midi.register(`${n}.random`, { trigger: () => { randomizeLayer(l()); if (l().opacity === 0) l().opacity = 1; renderInspector(); markDirty() } })
     midi.register(`${n}.select`, { trigger: () => { show.selected = i; renderInspector(); highlightSel() } })
   }
   for (let k = 0; k < 4; k++) num(`sel.p${k + 1}`, () => L().p[k])
@@ -593,6 +634,8 @@ function registerMidiTargets() {
   midi.register('freeze', { trigger: () => { show.freeze = !show.freeze; markDirty() } })
   midi.register('strobe', { trigger: () => { show.scene.fx.strobe = !show.scene.fx.strobe; markDirty() } })
   midi.register('tap', { trigger: () => { clock.tap(performance.now() / 1000); markDirty() } })
+  midi.register('autopilot', { trigger: () => { show.autopilot.on = !show.autopilot.on; lastAutoBar = Math.floor(clock.beats / 4); markDirty() } })
+  midi.register('randomlook', { trigger: () => randomLook(false) })
   midi.register('resync', { trigger: () => clock.resync() })
   midi.register('autobpm', { trigger: () => { clock.autoBpm = !clock.autoBpm; markDirty() } })
   midi.register('transition', { set: (v) => { show.transition = v * 8; markDirty() } })
@@ -628,6 +671,8 @@ document.addEventListener('keydown', (e) => {
   switch (k) {
     case ' ': e.preventDefault(); clock.tap(performance.now() / 1000); break
     case 'b': show.blackout = !show.blackout; break
+    case 'n': randomLook(e.shiftKey); break
+    case 'p': show.autopilot.on = !show.autopilot.on; lastAutoBar = Math.floor(clock.beats / 4); toast(`Autopilot ${show.autopilot.on ? 'on' : 'off'}`); break
     case 'z': show.freeze = !show.freeze; break
     case 'x': show.scene.fx.strobe = !show.scene.fx.strobe; break
     case 'm': L().mute = !L().mute; break
@@ -663,6 +708,27 @@ function tick(renderPreview: boolean) {
     lerpInto(show.scene, transition.from, transition.to, k * k * (3 - 2 * k))
     if (k >= 1) { show.scene = clone(transition.to); transition = null; rebuildAll(false) }
     uiDirty = true
+  }
+
+  if (pendingClip && clock.beats >= pendingClip.at) recallClip(pendingClip.i, true)
+  if (xfAnim) {
+    const k = Math.min(1, (clock.beats - xfAnim.b0) / xfAnim.beats)
+    show.crossfade = xfAnim.from + (xfAnim.to - xfAnim.from) * k
+    uiDirty = true
+    if (k >= 1) xfAnim = null
+  }
+  if (show.autopilot.on) {
+    const bar = Math.floor(clock.beats / 4)
+    if (lastAutoBar < 0) lastAutoBar = bar
+    if (bar - lastAutoBar >= show.autopilot.bars) {
+      lastAutoBar = bar
+      const stored = show.clips.map((c, i) => (c.scene ? i : -1)).filter((i) => i >= 0)
+      if (show.autopilot.mode === 'clips' && stored.length) {
+        const choices = stored.length > 1 ? stored.filter((i) => i !== lastAutoClip) : stored
+        lastAutoClip = choices[Math.floor(Math.random() * choices.length)]
+        recallClip(lastAutoClip, true)
+      } else randomLook(true, 4)
+    }
   }
 
   const bi = Math.floor(clock.beats)

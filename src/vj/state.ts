@@ -54,7 +54,7 @@ export function defaultShow(): ShowState {
     scene: defaultScene(), crossfade: 0, master: 1, blackout: false, freeze: false, bpm: 120, autoBpm: true,
     lfo: [{ shape: 'sine', beats: 4 }, { shape: 'saw', beats: 1 }], selected: 0,
     clips: Array.from({ length: CLIP_COUNT }, (_, i) => ({ name: `Clip ${i + 1}`, scene: null, thumb: null })),
-    transition: 0, outScale: 1
+    transition: 0, outScale: 1, quantize: 0, autopilot: { on: false, bars: 8, mode: 'random' }
   }
 }
 
@@ -74,6 +74,7 @@ export function normalizeShow(raw: any): ShowState {
     const r = raw?.clips?.[i]
     return r ? { name: r.name ?? c.name, scene: r.scene ? normalizeScene(r.scene) : null, thumb: r.thumb ?? null } : c
   })
+  s.autopilot = { ...d.autopilot, ...(raw?.autopilot ?? {}) }
   s.freeze = false
   s.blackout = false
   return s
@@ -176,3 +177,49 @@ export function buildFrame(
 
 /** Layer clock speed multiplier from the 0..1 speed knob (0.5 = 1x, 1 = 4x). */
 export const speedRate = (s: number) => 4 * s * s
+
+// ---------------------------------------------------------------- random looks
+const BACKGROUNDS = ['tunnel', 'plasma', 'smoke', 'grid', 'julia', 'cubes', 'voronoi', 'stars', 'terrain', 'construct', 'gradient']
+const OVERLAYS = ['bars', 'scope', 'rings', 'shapes', 'stripes', 'blobs', 'blocks', 'particles', 'torus', 'voronoi', 'stars']
+const pick = <T>(a: readonly T[]) => a[Math.floor(Math.random() * a.length)]
+const MOD_PICKS: Mod['src'][] = ['bass', 'beat', 'lfo1', 'lfo2', 'mid', 'high', 'level']
+
+/** Give a layer a random generator, palette and a couple of audio/beat modulations. */
+export function randomizeLayer(l: LayerState, pool: string[] = [...BACKGROUNDS, ...OVERLAYS]) {
+  setGenerator(l, pick(pool))
+  l.p.forEach((p) => { p.v = Math.min(1, Math.max(0, p.v + (Math.random() - 0.5) * 0.5)) })
+  const nMods = 1 + Math.floor(Math.random() * 2)
+  for (let k = 0; k < nMods; k++) {
+    const p = l.p[Math.floor(Math.random() * 4)]
+    p.mod = { src: pick(MOD_PICKS), amt: (0.2 + Math.random() * 0.4) * (Math.random() < 0.8 ? 1 : -1) }
+  }
+  l.hue = P(Math.random(), Math.random() < 0.3 ? 'lfo1' : 'none', Math.random() < 0.3 ? 0.2 : 0)
+  l.sat = 0.6 + Math.random() * 0.4
+  l.speed = 0.35 + Math.random() * 0.35
+  l.scale = P(0.5)
+  l.rot = P(0.5, Math.random() < 0.2 ? 'lfo2' : 'none', Math.random() < 0.2 ? 0.15 : 0)
+  l.mirror = Math.random() < 0.15 ? 1 : 0
+  l.invert = false
+  l.mute = false
+  l.solo = false
+}
+
+/** Build a fresh look on the layers of one group, leaving media/text/webcam layers untouched. */
+export function randomizeScene(scene: Scene, group: 'A' | 'B') {
+  const free = scene.layers.map((l, i) => ({ l, i })).filter(({ l }) => l.group === group && !['media', 'webcam', 'text'].includes(l.gen))
+  if (!free.length) return
+  const used = 1 + Math.floor(Math.random() * Math.min(3, free.length))
+  free.forEach(({ l }, k) => {
+    if (k >= used) { l.opacity = 0; l.gen = ''; return }
+    randomizeLayer(l, k === 0 ? BACKGROUNDS : OVERLAYS)
+    l.opacity = k === 0 ? 1 : 0.6 + Math.random() * 0.4
+    l.blend = k === 0 ? 'normal' : pick(['add', 'screen', 'screen', 'lighten', 'difference'] as const)
+  })
+  const fx = scene.fx
+  fx.feedback = P(Math.random() < 0.4 ? 0.3 + Math.random() * 0.5 : 0)
+  fx.kaleido = P(Math.random() < 0.25 ? Math.random() * 0.6 : 0)
+  fx.rgb = P(0, 'beat', Math.random() < 0.3 ? 0.4 : 0)
+  fx.glitch = P(0, 'beat', Math.random() < 0.15 ? 0.5 : 0)
+  fx.pixel = P(0)
+  fx.hueShift = P(0, Math.random() < 0.2 ? 'lfo1' : 'none', 0.3)
+}

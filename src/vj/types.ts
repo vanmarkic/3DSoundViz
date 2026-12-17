@@ -89,6 +89,8 @@ export interface ShowState {
   selected: number
   clips: ClipSlot[]
   transition: number // seconds for clip fades
+  quantize: number // launch clips on the next 0 (now), 1 (beat) or 4 (bar) beats
+  autopilot: { on: boolean; bars: number; mode: 'clips' | 'random' }
   outScale: number // output resolution scale
 }
 
