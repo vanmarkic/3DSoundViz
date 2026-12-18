@@ -8,8 +8,8 @@ export const BLEND_MODES: BlendMode[] = ['normal', 'add', 'screen', 'multiply', 
 
 export type ModSource = 'none' | 'level' | 'bass' | 'mid' | 'high' | 'beat' | 'lfo1' | 'lfo2' | 'random'
   | 'kick' | 'snare' | 'hat' | 'pan' | 'width' | 'bright' | StemSource
-/** Descriptor of an extra input (stem 1-4), see stems.ts. */
-export type StemSource = `s${1 | 2 | 3 | 4}.${'level' | 'bass' | 'mid' | 'high' | 'hit' | 'pan' | 'width'}`
+/** Descriptor of an extra input: stem 1-4 (stems.ts) or Ableton track slot 1-8 (live.ts). */
+export type StemSource = `${'s1' | 's2' | 's3' | 's4' | 'l1' | 'l2' | 'l3' | 'l4' | 'l5' | 'l6' | 'l7' | 'l8'}.${'level' | 'bass' | 'mid' | 'high' | 'hit' | 'pan' | 'width'}`
 export const MOD_SOURCES: ModSource[] = ['none', 'level', 'bass', 'mid', 'high', 'kick', 'snare', 'hat', 'pan', 'width', 'bright', 'beat', 'lfo1', 'lfo2', 'random']
 
 /** Sound descriptors beyond level/bass/mid/high (all 0..1; pan 0.5 = centre). */

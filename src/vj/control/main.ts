@@ -5,6 +5,7 @@ import { Clock } from '../clock'
 import { Link, type Msg } from '../sync'
 import { Midi } from '../midi'
 import { Stem, STEM_FEATS, loadStemConfs, saveStemConfs } from '../stems'
+import { LiveLink } from '../live'
 import { putMedia, deleteMedia, allMedia } from '../store'
 import { DEFAULT_CODE, GENERATORS, genById } from '../gen'
 import { parseIsf, isfNorm, isfValue, ISF_EXAMPLE } from '../isf'
@@ -325,8 +326,12 @@ devSel.addEventListener('change', () => setAudio('mic', devSel.value))
 // ---------------------------------------------------------------- stems (extra stereo inputs)
 const stems = loadStemConfs().map((c) => new Stem(c))
 const saveStems = () => saveStemConfs(stems.map((s) => s.conf))
-modExtras.list = () => stems.flatMap((s, i) => (s.conf.on || s.conf.deviceId)
-  ? STEM_FEATS.map((f) => ({ v: `s${i + 1}.${f}`, l: `${s.conf.name} ${f}` })) : [])
+const live = new LiveLink()
+modExtras.list = () => [
+  ...stems.flatMap((s, i) => (s.conf.on || s.conf.deviceId)
+    ? STEM_FEATS.map((f) => ({ v: `s${i + 1}.${f}`, l: `${s.conf.name} ${f}` })) : []),
+  ...live.slots.flatMap((t, i) => t ? STEM_FEATS.map((f) => ({ v: `l${i + 1}.${f}`, l: `Live ${t.name} ${f}` })) : [])
+]
 async function startStem(s: Stem) {
   await s.start(await audio.context())
   refreshAll()
@@ -366,8 +371,40 @@ const stemsPanel = () => [
     'Extra stereo inputs, analysed separately (level, bass, mid, high, hit, pan, width). Each one becomes a modulation source: “mod: Kick hit”. ',
     'Chrome reads 2 channels per input, so give each stem its own stereo device: with Ableton, install several BlackHole 2ch (or Loopback devices), ',
     'group them in an aggregate device (Audio MIDI Setup) used as Live’s output, and send each track to its pair of channels.'),
-  ...stems.map((s, i) => stemRow(s, i))
+  ...stems.map((s, i) => stemRow(s, i)),
+  livePanel()
 ]
+const liveMeters: HTMLCanvasElement[] = []
+function livePanel() {
+  const conn = button('Connect', () => { live.setOn(!live.on); refreshAll() }, undefined, 'small')
+  const status = el('span', { class: 'stem-status' })
+  const list = el('div', { class: 'live-list' })
+  let shown: string | null = null
+  onRefresh(conn, () => {
+    conn.classList.toggle('on', live.on)
+    conn.textContent = live.on ? 'Connected ✓' : 'Connect'
+    status.textContent = live.on && live.status === 'connected' ? `connected · ${live.trackCount} track(s)` : live.status
+    const names = live.slots.map((t) => t?.name ?? '').join('|')
+    if (names === shown) return
+    const first = shown === null
+    shown = names
+    list.innerHTML = ''
+    live.slots.forEach((t, i) => {
+      if (!t) return
+      const cv = el('canvas', { class: 'stem-meter', width: 60, height: 12 }) as HTMLCanvasElement
+      liveMeters[i] = cv
+      list.append(el('div', { class: 'stem-row' }, el('b', {}, `L${i + 1}`), el('span', { class: 'live-name' }, t.name), cv))
+    })
+    if (!first) renderInspector() // new track names in the modulation menus
+  })
+  return el('div', { class: 'live-panel' },
+    el('div', { class: 'pop-row' }, el('b', {}, 'Ableton (Max for Live)'), conn, status),
+    el('div', { class: 'pop-note' },
+      'No virtual audio device needed: put the “3DSV Send” device on each Live track you want; each one shows up here under its track name (“mod: Live Kick hit”). ',
+      el('a', { href: 'm4l/3DSoundViz-M4L.zip', download: '' }, 'Download the device (zip)'), ' · Chrome may ask to allow access to devices on your local network: allow it.'),
+    list,
+    button('Forget track names', () => { live.clearSlots(); refreshAll() }, undefined, 'small'))
+}
 // restore stems that were on (Chrome remembers the microphone permission per site)
 stems.forEach((s) => { if (s.conf.on && s.conf.deviceId) void startStem(s) })
 
@@ -1889,6 +1926,7 @@ function tick(renderPreview: boolean) {
   audio.update(now / 1000)
   const sr = audio.ctx?.sampleRate ?? 48000
   for (const s of stems) s.update(now / 1000, sr, audio.gain)
+  live.update(now / 1000, audio.gain)
   clock.update(dt)
   show.bpm = clock.bpm
   show.autoBpm = clock.autoBpm
@@ -1929,6 +1967,7 @@ function tick(renderPreview: boolean) {
     kick: audio.kick, snare: audio.snare, hat: audio.hat, pan: audio.pan, width: audio.width, bright: audio.bright
   }
   stems.forEach((s, i) => { for (const f of STEM_FEATS) mods[`s${i + 1}.${f}`] = s.v[f] })
+  live.fill(mods)
   show.scene.layers.forEach((l, i) => (layerTimes[i] += dt * speedRate(l.speed) * speedRate(show.masterSpeed ?? 0.5)))
   const au = {
     level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high,
@@ -2015,6 +2054,15 @@ function updateMeters(m: ModInputs) {
     g.fillRect(px - wd / 2, py - 1, wd, 2)
   }
   g.globalAlpha = 1
+  const drawMini = (c: HTMLCanvasElement | undefined, v: { level: number; hit: number; pan: number }) => {
+    if (!c || !c.isConnected || !c.offsetParent) return
+    const sg = c.getContext('2d')!
+    sg.clearRect(0, 0, 60, 12)
+    sg.fillStyle = '#ddd'; sg.fillRect(0, 2, v.level * 36, 8)
+    sg.fillStyle = '#ff3b3b'; sg.globalAlpha = 0.15 + 0.85 * v.hit; sg.fillRect(39, 2, 6, 8); sg.globalAlpha = 1
+    sg.fillStyle = '#36c6ff'; sg.fillRect(48 + v.pan * 10 - 1, 1, 2, 10)
+  }
+  live.slots.forEach((t, i) => { if (t) drawMini(liveMeters[i], t.v) })
   stems.forEach((s, i) => {
     const c = stemMeters[i]
     if (!c || !c.isConnected || !c.offsetParent) return

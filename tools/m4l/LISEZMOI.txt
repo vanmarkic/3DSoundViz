@@ -1,0 +1,19 @@
+3DSoundViz — Max for Live (Ableton Suite / Max for Live)
+
+Ce dossier contient un device audio « 3DSV Send ». Posé sur une piste d'Ableton, il analyse cette piste
+(graves, médiums, aigus, gauche/droite, largeur stéréo) et l'envoie à l'app 3DSoundViz dans le navigateur.
+Pas d'interface audio virtuelle, pas de routage : l'audio de la piste passe sans changement.
+
+Installation
+1. Dézippe et garde les deux fichiers ensemble (« 3DSV Send.amxd » et « 3dsv-bridge.js »),
+   par exemple dans ta User Library : Ableton/User Library/Presets/Audio Effects/Max Audio Effect/3DSoundViz/.
+2. Glisse « 3DSV Send » sur chaque piste ou groupe à visualiser (kick, basse, voix…). Le device prend
+   le nom de la piste.
+3. Le cadre du device doit afficher « bridge on ws://127.0.0.1:7401 » (sur une piste) ou
+   « sending to the bridge of another track » (sur les autres).
+4. Dans l'app : bouton « Stems » à côté du vu-mètre → « Ableton (Max for Live) » → Connect.
+   Chrome peut demander l'autorisation d'accéder au réseau local : accepte.
+5. Chaque piste devient une source de modulation : « mod: Live Kick hit », « Live Basse pan »…
+
+Si le cadre reste sur « starting… » : ouvre le device (bouton d'édition), vérifie que 3dsv-bridge.js
+est dans le même dossier que le .amxd, puis enregistre le device.
