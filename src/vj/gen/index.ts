@@ -26,7 +26,8 @@ export const GENERATORS: GenInfo[] = [
 ]
 
 export const DEFAULT_CODE = `// Live GLSL. Uniforms: uTime, uP (vec4 params), uAudio (level,bass,mid,high),
-// uBeat, uHue, uSat. Helpers: centered(), pal(t), fft(x), wave(x), noise(p), fbm(p), rot(a).
+// uBeat, uHue, uSat, uStereo (pan,width,bright,corr), uHits (kick,snare,hat).
+// Helpers: centered(), pal(t), fft(x), wave(x), stage(x) = (energy,pan,width) of band x, noise(p), fbm(p), rot(a).
 void main() {
   vec2 p = centered();
   float r = length(p), a = atan(p.y, p.x);

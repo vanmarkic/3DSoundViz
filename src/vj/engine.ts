@@ -268,6 +268,8 @@ export class Engine {
   private fftTex: THREE.DataTexture
   private fftData = new Uint8Array(256 * 2)
   private specTex: THREE.DataTexture
+  private stageData = new Uint8Array(64 * 4)
+  private stageTex: THREE.DataTexture
   private waveTex: THREE.DataTexture
   private isfCache = new Map<string, { info: IsfInfo; mat: THREE.ShaderMaterial | null }>()
   private black = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1)
@@ -314,6 +316,10 @@ export class Engine {
     this.specTex = new THREE.DataTexture(this.fftData.subarray(0, 256), 256, 1, THREE.RedFormat, THREE.UnsignedByteType)
     this.waveTex = new THREE.DataTexture(this.fftData.subarray(256, 512), 256, 1, THREE.RedFormat, THREE.UnsignedByteType)
     for (const t of [this.specTex, this.waveTex]) { t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter; t.needsUpdate = true }
+    this.stageTex = new THREE.DataTexture(this.stageData, 64, 1, THREE.RGBAFormat, THREE.UnsignedByteType)
+    this.stageTex.magFilter = THREE.LinearFilter
+    this.stageTex.minFilter = THREE.LinearFilter
+    this.stageTex.needsUpdate = true
     this.black.needsUpdate = true
 
     const rtOpts = { depthBuffer: true, stencilBuffer: false, type: THREE.UnsignedByteType }
@@ -358,7 +364,8 @@ export class Engine {
     return this.mat(SHADER_HEADER + body, {
       uTime: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uP: { value: new THREE.Vector4() },
       uHue: { value: 0 }, uSat: { value: 1 }, uAudio: { value: new THREE.Vector4() }, uBeat: { value: 0 },
-      uSeed: { value: 0 }, uFFT: { value: this.fftTex }, ...extra
+      uSeed: { value: 0 }, uFFT: { value: this.fftTex }, uStage: { value: this.stageTex },
+      uStereo: { value: new THREE.Vector4(0.5, 0, 0, 1) }, uHits: { value: new THREE.Vector4() }, ...extra
     })
   }
 
@@ -524,6 +531,9 @@ export class Engine {
     u.uSat.value = l.sat
     u.uAudio.value.set(f.audio.level, f.audio.bass, f.audio.mid, f.audio.high)
     u.uBeat.value = f.audio.beat
+    const a = f.audio
+    u.uStereo.value.set(a.pan ?? 0.5, a.width ?? 0, a.bright ?? 0, a.corr ?? 1)
+    u.uHits.value.set(a.kick ?? 0, a.snare ?? 0, a.hat ?? 0, 0)
     u.uSeed.value = l.seed
   }
 
@@ -543,7 +553,7 @@ export class Engine {
         slot = { id: l.gen, s: sceneDef.create() }
         this.scenes[i] = slot
       }
-      slot.s.update(l, f.audio, f.fft, this.aspect)
+      slot.s.update(l, f.audio, f.fft, this.aspect, f.stage ?? this.stageData)
       this.renderer.setRenderTarget(rt)
       this.renderer.setClearColor(0x000000, 1)
       this.renderer.clear()
@@ -712,6 +722,7 @@ export class Engine {
     if (!f.freeze) {
       this.fftData.set(f.fft.subarray(0, 512))
       this.fftTex.needsUpdate = true
+      if (f.stage) { this.stageData.set(f.stage.subarray(0, 256)); this.stageTex.needsUpdate = true }
       this.specTex.needsUpdate = true
       this.waveTex.needsUpdate = true
       this.frameIndex++

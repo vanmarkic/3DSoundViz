@@ -4,7 +4,7 @@ import { ISF_EXAMPLE } from './isf'
 import type { Clock } from './clock'
 import {
   BLEND_MODES, CLIP_COUNT, LAYER_COUNT,
-  type FxState, type Frame, type LayerState, type Mod, type Param, type Scene, type ShowState, type VideoPlay, type AutoAnim
+  type FxState, type Frame, type LayerState, type Mod, type Param, type Scene, type ShowState, type VideoPlay, type AutoAnim, type StereoIn
 } from './types'
 
 const P = (v: number, src: Mod['src'] = 'none', amt = 0): Param => ({ v, mod: { src, amt } })
@@ -118,6 +118,7 @@ export function lerpInto(cur: any, from: any, to: any, k: number) {
 
 export interface ModInputs {
   level: number; bass: number; mid: number; high: number; beat: number; lfo1: number; lfo2: number; random: number
+  kick: number; snare: number; hat: number; pan: number; width: number; bright: number
 }
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v))
@@ -130,8 +131,8 @@ export function resolve(p: Param, m: ModInputs, wrap = false) {
 
 export function buildFrame(
   show: ShowState, m: ModInputs, clock: Clock, t: number, layerTimes: number[],
-  audio: { level: number; bass: number; mid: number; high: number }, fft: Uint8Array, ignoreSolo = false,
-  vids: { t: number; r: number }[] = []
+  audio: { level: number; bass: number; mid: number; high: number } & StereoIn, fft: Uint8Array, ignoreSolo = false,
+  vids: { t: number; r: number }[] = [], stage: Uint8Array = new Uint8Array(256)
 ): Frame {
   const { scene } = show
   // solo is a cue for the control-room preview: the output frame ignores it
@@ -207,8 +208,12 @@ export function buildFrame(
     master: show.master,
     blackout: show.blackout,
     freeze: show.freeze,
-    audio: { level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high, beat: m.beat },
-    fft
+    audio: {
+      level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high, beat: m.beat,
+      kick: audio.kick, snare: audio.snare, hat: audio.hat, pan: audio.pan, width: audio.width, bright: audio.bright, corr: audio.corr
+    },
+    fft,
+    stage
   }
 }
 
@@ -219,7 +224,7 @@ export const speedRate = (s: number) => 4 * s * s
 const BACKGROUNDS = ['tunnel', 'plasma', 'smoke', 'grid', 'julia', 'cubes', 'voronoi', 'stars', 'terrain', 'construct', 'gradient']
 const OVERLAYS = ['bars', 'scope', 'rings', 'shapes', 'stripes', 'blobs', 'blocks', 'particles', 'torus', 'voronoi', 'stars']
 const pick = <T>(a: readonly T[]) => a[Math.floor(Math.random() * a.length)]
-const MOD_PICKS: Mod['src'][] = ['bass', 'beat', 'lfo1', 'lfo2', 'mid', 'high', 'level']
+const MOD_PICKS: Mod['src'][] = ['bass', 'beat', 'lfo1', 'lfo2', 'mid', 'high', 'level', 'kick', 'width', 'pan']
 
 /** Give a layer a random generator, palette and a couple of audio/beat modulations. */
 export function randomizeLayer(l: LayerState, pool: string[] = [...BACKGROUNDS, ...OVERLAYS]) {

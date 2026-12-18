@@ -321,7 +321,8 @@ async function fillDevices() {
 }
 devSel.addEventListener('change', () => setAudio('mic', devSel.value))
 
-const meters = el('canvas', { class: 'meters', width: 72, height: 24 }) as HTMLCanvasElement
+const meters = el('canvas', { class: 'meters', width: 144, height: 24 }) as HTMLCanvasElement
+meters.title = 'Bars: level, bass, mid, high · dots: kick, snare, hat hits · right: stereo field (each band at the place it is heard, low at the bottom). “MONO” = left and right are identical.'
 const bpmVal = el('input', { class: 'bpm', type: 'number', min: 40, max: 220, step: 0.1 }) as HTMLInputElement
 bpmVal.addEventListener('change', () => {
   clock.setBpm(parseFloat(bpmVal.value) || 120)
@@ -1665,7 +1666,7 @@ function renderModTab() {
   inspector.append(section('Just want it to move?', el('p', { class: 'hint' }, 'Layer tab → “Auto animation” → ✨ Animate makes the selected layer move, breathe, tilt and change colour on the tempo in one click.'),
     button('Go to Auto animation', () => { tab = 'layer'; renderInspector(); requestAnimationFrame(() => [...inspector.querySelectorAll('h4 .fold-t')].find((h) => h.textContent === 'Auto animation')?.scrollIntoView({ block: 'start' })) }, undefined, 'small')))
   inspector.append(section('How modulation works', el('p', { class: 'hint' },
-    'Every parameter with a ∿ button can be driven by audio (level, bass, mid, high), the beat pulse, LFO 1/2 (synced to BPM) or a random value per beat. The small fader sets the amount (−100…+100). The white tick on a fader shows the live value.')))
+    'Every parameter with a ∿ button can be driven by audio (level, bass, mid, high), drum hits (kick, snare, hat), the stereo image (pan: 0 left … 1 right, width: 0 mono … 1 wide), brightness (dark … bright sound), the beat pulse, LFO 1/2 (synced to BPM) or a random value per beat. The small fader sets the amount (−100…+100). The white tick on a fader shows the live value.')))
   inspector.append(section('MIDI',
     el('p', { class: 'hint' }, 'Click “MIDI learn”, click any fader, button or clip, then move a knob or hit a pad. “sel.*” targets always follow the selected layer.'),
     button('MIDI learn', () => midiBtn.click(), undefined, 'small'),
@@ -1871,16 +1872,20 @@ function tick(renderPreview: boolean) {
   if (bi !== lastBeatInt) { lastBeatInt = bi; randVal = Math.random() }
   const mods: ModInputs = {
     level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high,
-    beat: clock.pulse, lfo1: clock.lfo(show.lfo[0], 1), lfo2: clock.lfo(show.lfo[1], 2), random: randVal
+    beat: clock.pulse, lfo1: clock.lfo(show.lfo[0], 1), lfo2: clock.lfo(show.lfo[1], 2), random: randVal,
+    kick: audio.kick, snare: audio.snare, hat: audio.hat, pan: audio.pan, width: audio.width, bright: audio.bright
   }
   show.scene.layers.forEach((l, i) => (layerTimes[i] += dt * speedRate(l.speed) * speedRate(show.masterSpeed ?? 0.5)))
-  const au = { level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high }
+  const au = {
+    level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high,
+    kick: audio.kick, snare: audio.snare, hat: audio.hat, pan: audio.pan, width: audio.width, bright: audio.bright, corr: audio.corr
+  }
   // the audience never sees solo: it is a cue on the control-room monitor only
   stepRec(now)
   const vids = stepVideos(dt)
-  const frame = buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, true, vids)
+  const frame = buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, true, vids, audio.stage)
   const cue = show.scene.layers.some((l) => l.solo && l.gen)
-  const cueFrame = cue ? buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, false, vids) : frame
+  const cueFrame = cue ? buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, false, vids, audio.stage) : frame
   stepDips(dt, cue ? [frame, cueFrame] : [frame])
   lastFrame = frame
   link.send({ type: 'frame', frame })
@@ -1931,10 +1936,34 @@ function tick(renderPreview: boolean) {
 
 function updateMeters(m: ModInputs) {
   const g = meters.getContext('2d')!
-  g.clearRect(0, 0, 120, 28)
+  const H = meters.height
+  g.clearRect(0, 0, meters.width, H)
   const vals = [m.level, m.bass, m.mid, m.high]
   const cols = ['#ddd', '#ff3b3b', '#ffb300', '#36c6ff']
-  vals.forEach((v, i) => { g.fillStyle = cols[i]; g.fillRect(i * 30 + 2, 28 - v * 28, 26, v * 28) })
+  vals.forEach((v, i) => { g.fillStyle = cols[i]; g.fillRect(i * 12 + 2, H - v * H, 10, v * H) })
+  // hits
+  ;[m.kick, m.snare, m.hat].forEach((v, i) => {
+    g.fillStyle = cols[i + 1]; g.globalAlpha = 0.15 + 0.85 * v
+    g.beginPath(); g.arc(55, H - 4 - i * 8, 3, 0, Math.PI * 2); g.fill()
+  })
+  g.globalAlpha = 1
+  // stereo field: x = pan, y = band
+  const x0 = 64, w = meters.width - x0 - 2
+  g.fillStyle = '#141418'; g.fillRect(x0, 0, w, H)
+  g.fillStyle = '#333'; g.fillRect(x0 + w / 2, 0, 1, H)
+  const st = audio.stage
+  for (let b = 0; b < 64; b++) {
+    const e = st[b * 4] / 255
+    if (e < 0.03) continue
+    const px = x0 + (st[b * 4 + 1] / 255) * w, py = H - 1 - (b / 63) * (H - 2), wd = 1 + (st[b * 4 + 2] / 255) * 10
+    g.globalAlpha = Math.min(1, e * 1.3)
+    g.fillStyle = `hsl(${200 - b * 3}, 90%, 60%)`
+    g.fillRect(px - wd / 2, py - 1, wd, 2)
+  }
+  g.globalAlpha = 1
+  if (audio.source !== 'none' && !audio.stereo) {
+    g.fillStyle = '#ffb300'; g.font = '9px sans-serif'; g.fillText('MONO', x0 + 2, 9)
+  }
   beatLed.style.opacity = String(0.15 + m.beat * 0.85)
 }
 
