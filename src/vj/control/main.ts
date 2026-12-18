@@ -561,7 +561,9 @@ function setPerform(on: boolean) {
   const slot = document.getElementById('perf-slot')!, ms = document.getElementById('mediaset')!
   if (on && clipsEl.parentElement !== slot) slot.append(clipsEl)
   else if (!on && clipsEl.parentElement !== leftCol) leftCol.insertBefore(clipsEl, ms)
-  modeBtn.innerHTML = on ? '<span class="dim">Edit</span> | <b>● Perform</b>' : '<b>✎ Edit</b> | <span class="dim">Perform</span>'
+  // two-segment switch: the active mode is filled, the other one is plain text
+  modeBtn.innerHTML = `<span class="mseg${on ? '' : ' act'}">✎ Edit</span><span class="mseg${on ? ' act' : ''}">● Perform</span>`
+  modeBtn.setAttribute('aria-label', on ? 'Mode: Perform (click for Edit)' : 'Mode: Edit (click for Perform)')
   modeBtn.classList.toggle('on', on)
   localStorage.setItem('vj3d.perform', on ? '1' : '0')
   requestAnimationFrame(layout)
@@ -813,6 +815,7 @@ function renderClips() {
   clipsEl.append(el('div', { class: 'clips-head' },
     el('span', { class: 'clips-title', title: 'Click an empty pad to store the look · click a full pad to launch it · Shift-click: overwrite · Alt-click: clear · right-click: rename · Shift + key: store' },
       el('b', {}, 'Clips'), show.clips.some((c) => c.scene) ? ' ⓘ' : ' — click an empty pad to store the current look'),
+    show.clips.some((c) => c.scene) ? null : button('Fill 8 pads with starter looks', fillStarterClips, undefined, 'starter'),
     el('span', { class: 'trans' }, slider({ label: 'Fade', get: () => show.transition / 8, set: (v) => (show.transition = v * 8), fmt: (v) => `${(v * 8).toFixed(1)}s`, def: 0, cls: 'mini', id: 'transition' }))),
     el('div', { class: 'row auto-row' },
       el('span', { class: 'lbl' }, 'Launch'),
@@ -908,6 +911,26 @@ function grabThumb(): string | null {
     c.getContext('2d')!.drawImage(monitor, r.x * dpr, r.y * dpr, r.w * dpr, r.h * dpr, 0, 0, 160, 90)
     return c.toDataURL('image/jpeg', 0.6)
   } catch { return null }
+}
+
+/** First run: put 8 ready-made looks on the empty pads, so Perform has something to launch.
+ *  Each look is a random set of visuals on one side (A or B, alternating), stored with that side on air.
+ *  Built on copies: nothing the audience sees changes. Thumbnails are the visuals' library pictures. */
+function fillStarterClips() {
+  let n = 0
+  show.clips.forEach((c, i) => {
+    if (c.scene || n >= 8) return
+    const side: 'A' | 'B' = n % 2 ? 'B' : 'A'
+    const scene = clone(show.scene)
+    randomizeScene(scene, side)
+    const used = scene.layers.filter((l) => l.group === side && l.gen && l.opacity > 0.05)
+    if (!used.length) return
+    const names = used.map((l) => genById(l.gen)?.name ?? l.gen)
+    show.clips[i] = { name: names.slice(0, 2).join(' · ') + (names.length > 2 ? ` +${names.length - 2}` : ''), scene, thumb: `gen-thumbs/${used[0].gen}.jpg`, xf: side === 'A' ? 0 : 1 }
+    n++
+  })
+  renderClips(); persist()
+  toast(n ? `${n} starter looks stored on the pads: click one (or press its key) to launch it. Shift-click a pad to overwrite it with your own look.` : 'No free visuals to build looks from: put visuals on layers first.')
 }
 
 function storeClip(i: number) {
