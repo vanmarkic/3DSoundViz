@@ -124,16 +124,18 @@ export function resolve(p: Param, m: ModInputs, wrap = false) {
 
 export function buildFrame(
   show: ShowState, m: ModInputs, clock: Clock, t: number, layerTimes: number[],
-  audio: { level: number; bass: number; mid: number; high: number }, fft: Uint8Array
+  audio: { level: number; bass: number; mid: number; high: number }, fft: Uint8Array, ignoreSolo = false
 ): Frame {
   const { scene } = show
-  const anySolo = scene.layers.some((l) => l.solo && l.gen)
+  // solo is a cue for the control-room preview: the output frame ignores it
+  const anySolo = !ignoreSolo && scene.layers.some((l) => l.solo && l.gen)
   const xf = show.crossfade
   const wA = Math.min(1, 2 * (1 - xf))
   const wB = Math.min(1, 2 * xf)
   const layers = scene.layers.map((l, i) => {
     const on = !!l.gen && !l.mute && (!anySolo || l.solo)
-    const gw = (l.group === 'A' ? wA : wB) * (l.strobe ? (clock.phase < 0.5 ? 1 : 0) : 1)
+    // a cued (solo) layer is shown at full strength whatever the crossfader, like a DJ cue
+    const gw = (anySolo && l.solo ? 1 : l.group === 'A' ? wA : wB) * (l.strobe ? (clock.phase < 0.5 ? 1 : 0) : 1)
     return {
       on,
       gen: l.gen,

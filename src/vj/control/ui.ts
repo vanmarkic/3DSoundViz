@@ -56,6 +56,8 @@ export interface SliderOpts {
   fmt?: (v: number) => string
   vertical?: boolean
   cls?: string
+  /** absolute: the value follows the pointer (crossfader) */
+  abs?: boolean
 }
 
 /** A 0..1 fader. Drag = relative (no jump, Shift = fine), click = jump, double-click = reset,
@@ -91,10 +93,12 @@ export function slider(o: SliderOpts) {
     if (learnHook.active || e.button !== 0) return
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, v: o.get(), moved: false }
     track.setPointerCapture(e.pointerId)
+    if (o.abs) { set(at(e)); drag.moved = true }
     track.focus({ preventScroll: true })
   })
   track.addEventListener('pointermove', (e) => {
     if (!drag || e.pointerId !== drag.id) return
+    if (o.abs) { set(at(e)); return }
     const d = o.vertical ? drag.y - e.clientY : e.clientX - drag.x
     if (!drag.moved && Math.abs(d) < 3) return
     drag.moved = true
