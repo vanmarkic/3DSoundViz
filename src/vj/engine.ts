@@ -238,6 +238,8 @@ export class Engine {
   private frameIndex = 0
   private scenes: (null | { id: string; s: Scene3D })[] = new Array(LAYER_COUNT).fill(null)
   private media = new Map<string, MediaItem>()
+  onMediaMeta: ((id: string) => void) | null = null
+  private driven = new Set<string>() // videos already driven this frame (one playhead per file)
   private webcam: MediaItem | null = null
   private webcamPending = false
   private texts: ({ text: string; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture } | null)[] = new Array(LAYER_COUNT).fill(null)
@@ -377,7 +379,7 @@ export class Engine {
       v.play().catch(() => {})
       const tex = new THREE.VideoTexture(v)
       const item: MediaItem = { el: v, tex, aspect: 16 / 9, kind: 'video' }
-      v.addEventListener('loadedmetadata', () => { item.aspect = v.videoWidth / v.videoHeight || 16 / 9 })
+      v.addEventListener('loadedmetadata', () => { item.aspect = v.videoWidth / v.videoHeight || 16 / 9; this.onMediaMeta?.(id) })
       this.media.set(id, item)
     } else {
       const img = new Image()
@@ -404,6 +406,26 @@ export class Engine {
       const v = m.el as HTMLVideoElement
       if (Math.abs(v.currentTime - time) > 0.15) v.currentTime = time
       if (v.paused) v.play().catch(() => {})
+    }
+  }
+
+  videoDuration(id: string): number {
+    const m = this.media.get(id)
+    if (m?.kind !== 'video') return 0
+    const d = (m.el as HTMLVideoElement).duration
+    return isFinite(d) ? d : 0
+  }
+
+  /** Follow the playhead the control room computes: play natively when going forward, seek when reversed/paused. */
+  private driveVideo(v: HTMLVideoElement, t: number, r: number) {
+    if (t < 0 || !(v.readyState >= 1)) return
+    if (r >= 0.0625 && r <= 16) {
+      if (Math.abs(v.playbackRate - r) > 0.001) v.playbackRate = r
+      if (v.paused) v.play().catch(() => {})
+      if (!v.seeking && Math.abs(v.currentTime - t) > 0.3 * Math.max(1, r)) v.currentTime = t
+    } else {
+      if (!v.paused) v.pause()
+      if (!v.seeking && Math.abs(v.currentTime - t) > 0.02) v.currentTime = t
     }
   }
 
@@ -491,6 +513,10 @@ export class Engine {
     if (l.gen === 'media' || l.gen === 'webcam') {
       let item: MediaItem | null | undefined = null
       if (l.gen === 'webcam') { this.ensureWebcam(); item = this.webcam } else item = this.media.get(l.mediaId)
+      if (item?.kind === 'video' && l.gen === 'media' && !this.driven.has(l.mediaId)) {
+        this.driven.add(l.mediaId)
+        this.driveVideo(item.el as HTMLVideoElement, l.vt, l.vr)
+      }
       const m = this.mediaMat
       this.setGenUniforms(m, l, f)
       m.uniforms.uTex.value = item?.tex ?? null
@@ -641,6 +667,7 @@ export class Engine {
 
   render(f: Frame) {
     const r = this.renderer
+    this.driven.clear()
     const prog = this.programRect()
     if (!f.freeze) {
       this.fftData.set(f.fft.subarray(0, 512))

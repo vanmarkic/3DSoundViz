@@ -46,6 +46,17 @@ export interface LayerState {
   lrgb: Param
   key: number // luma key: dark pixels become transparent
   strobe: boolean // layer flashes on the beat
+  vid: VideoPlay // playback of a video file (media layers)
+}
+
+/** Video playback, Modul8-style: rate, direction, loop mode and in/out points (fractions of the clip). */
+export interface VideoPlay {
+  rate: number // 0..1, 0.5 = normal speed (maps through speedRate → 0..4×)
+  rev: boolean // play backwards
+  mode: 'loop' | 'ping' | 'once'
+  a: number // in point 0..1
+  b: number // out point 0..1
+  bars: number // 0 = free speed · n = stretch the in→out span to n bars of the BPM
 }
 
 export interface FxState {
@@ -136,6 +147,8 @@ export interface LayerFrame {
   invert: number
   seed: number
   lfx: [number, number, number, number] // pixelate, rgb split, luma key, unused
+  vt: number // video playhead in seconds (-1 = let it run)
+  vr: number // signed video playback rate
 }
 
 export interface FxFrame {

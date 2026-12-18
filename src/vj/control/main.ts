@@ -22,6 +22,46 @@ clock.autoBpm = show.autoBpm
 const audio = new AudioEngine()
 const midi = new Midi()
 const layerTimes = new Array(LAYER_COUNT).fill(0).map(() => Math.random() * 100)
+// ---- video playheads (one per layer), Modul8-style: speed, reverse, loop / ping-pong / once, in/out, bar sync
+const vpos = new Array(LAYER_COUNT).fill(0) // seconds
+const vdir = new Array(LAYER_COUNT).fill(1) // ping-pong direction
+const vmid: string[] = new Array(LAYER_COUNT).fill('')
+function vspan(l: LayerState, dur: number) {
+  let a = Math.min(l.vid.a, l.vid.b) * dur, b = Math.max(l.vid.a, l.vid.b) * dur
+  if (b - a < 0.05) b = Math.min(dur, a + 0.05)
+  return [a, b]
+}
+function vrate(l: LayerState, span: number) {
+  if (l.vid.bars > 0) return span / ((l.vid.bars * 240) / clock.bpm)
+  return speedRate(l.vid.rate) * speedRate(show.masterSpeed ?? 0.5)
+}
+function restartVideo(i: number) {
+  vmid[i] = ''
+  if (scrub?.i === i) { scrub.bar.classList.remove('flash'); void scrub.bar.offsetWidth; scrub.bar.classList.add('flash') }
+}
+function stepVideos(dt: number) {
+  return show.scene.layers.map((l, i) => {
+    if (l.gen !== 'media' || !l.mediaId) return { t: -1, r: 1 }
+    const dur = engine.videoDuration(l.mediaId)
+    if (!dur) return { t: -1, r: 1 }
+    const [a, b] = vspan(l, dur), len = b - a
+    if (vmid[i] !== l.mediaId) { vmid[i] = l.mediaId; vpos[i] = l.vid.rev ? b : a; vdir[i] = 1 }
+    const rate = vrate(l, len)
+    const d = (l.vid.rev ? -1 : 1) * (l.vid.mode === 'ping' ? vdir[i] : 1)
+    let p = vpos[i] + dt * rate * d
+    let r = rate * d
+    if (l.vid.mode === 'loop') {
+      if (p > b) p = a + ((p - b) % len)
+      else if (p < a) p = b - ((a - p) % len)
+    } else if (l.vid.mode === 'ping') {
+      if (p > b) { p = Math.max(a, b - (p - b)); vdir[i] *= -1 }
+      else if (p < a) { p = Math.min(b, a + (a - p)); vdir[i] *= -1 }
+    } else if (p >= b || p <= a) { p = Math.max(a, Math.min(b, p)); r = 0 }
+    vpos[i] = p
+    return { t: p, r }
+  })
+}
+
 const mediaNames = new Map<string, string>()
 const mediaBlobs = new Map<string, Blob>()
 let outAspect = 16 / 9
@@ -95,6 +135,7 @@ audio.onOnset = (t) => clock.onset(t)
 const monitor = document.getElementById('monitor') as HTMLCanvasElement
 monitor.addEventListener('webglcontextlost', (e) => { e.preventDefault(); persist(); setTimeout(() => location.reload(), 500) })
 const engine = new Engine(monitor, { thumbs: !location.search.includes('nothumbs'), preserve: !location.search.includes('nopreserve') })
+engine.onMediaMeta = (id) => { if (show.scene.layers[show.selected]?.mediaId === id) renderInspector() }
 engine.warmup()
 ;(window as any).__vj = { engine, get show() { return show } }
 engine.onWebcamError = (e) => toast(`Webcam: ${e.message}`)
@@ -134,7 +175,8 @@ const stateBanner = document.getElementById('state-banner')!
 function layout() {
   // fit the monitor so master + clip bank stay visible under it
   // the monitor gets what is left once the master row and the whole clip bank fit on screen
-  const rest = window.innerHeight - top.offsetHeight - master.offsetHeight - clipsEl.offsetHeight - 34
+  const msH = document.getElementById('mediaset')?.offsetHeight ?? 0
+  const rest = window.innerHeight - top.offsetHeight - master.offsetHeight - clipsEl.offsetHeight - msH - 42
   const availH = Math.max(200, Math.min(window.innerHeight * 0.62, rest))
   engine.panes = showPanes
   const progFrac = showPanes ? 2 / 3 : 1
@@ -706,6 +748,7 @@ function markStrips(f: Frame) {
 }
 
 function highlightSel() {
+  const h = msEl.querySelector('.ms-head .hint'); if (h) h.textContent = `click → layer ${show.selected + 1}`
   mixer.querySelectorAll('.strip').forEach((s, i) => s.classList.toggle('sel', i === show.selected))
   document.querySelectorAll('#thumb-labels span').forEach((s, i) => s.classList.toggle('sel', i === show.selected))
 }
@@ -905,7 +948,16 @@ function renderLayerTab() {
     inp.addEventListener('input', () => (L().text = inp.value))
     inspector.append(section('Text', inp))
   }
-  if (g.id === 'media') inspector.append(section('Media pool', mediaPool()))
+  if (g.id === 'media') {
+    const cur = l.mediaId ? mediaNames.get(l.mediaId) : ''
+    const drop = el('div', { class: 'drop' }, cur ? `Playing: ${cur}` : 'No file in this layer yet.', el('br'),
+      el('span', { class: 'hint' }, 'Click a slot in the Media set (bottom left) to change it, or drop a file here.'))
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over') })
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'))
+    drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles([...(e.dataTransfer?.files ?? [])]) })
+    inspector.append(section('Media', drop))
+    if (l.mediaId && engine.videoDuration(l.mediaId) > 0) inspector.append(playbackSection(i, id))
+  }
 
   const params = el('div', { class: 'params' })
   let names: string[] = g.params
@@ -921,8 +973,8 @@ function renderLayerTab() {
   })
   inspector.append(section(`${g.name} — parameters`, params))
 
-  inspector.append(section('Speed, size & colour',
-    slider({ label: 'Speed (this layer)', get: () => L().speed, set: (v) => (L().speed = v), id: id('speed'), def: 0.5, fmt: (v) => `${speedRate(v).toFixed(2)}×` }),
+  inspector.append(section(g.id === 'media' ? 'Size & colour' : 'Speed, size & colour',
+    g.id === 'media' ? null : slider({ label: 'Speed (this layer)', get: () => L().speed, set: (v) => (L().speed = v), id: id('speed'), def: 0.5, fmt: (v) => `${speedRate(v).toFixed(2)}×` }),
     paramRow('Scale', () => L().scale, id('scale'), 0.5),
     paramRow('Rotate', () => L().rot, id('rot'), 0.5),
     paramRow('Hue', () => L().hue, id('hue')),
@@ -942,6 +994,73 @@ function renderLayerTab() {
     paramRow('Pixelate', () => L().lpix, id('pix'), 0),
     paramRow('RGB split', () => L().lrgb, id('rgb'), 0),
     el('div', { class: 'row' }, toggle('Beat strobe', () => L().strobe, (v) => (L().strobe = v), id('strobe')))))
+}
+
+// ---------------------------------------------------------------- video playback (inspector)
+let scrub: { i: number; bar: HTMLElement; head: HTMLElement; ina: HTMLElement; time: HTMLElement } | null = null
+const fmtT = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`
+function playbackSection(i: number, id: (k: string) => string) {
+  const V = () => L().vid
+  const head = el('div', { class: 'vs-head' })
+  const ina = el('div', { class: 'vs-in' })
+  const time = el('span', { class: 'vs-time' })
+  const bar = el('div', { class: 'vs-bar', title: 'Click / drag = jump there · Alt+click = set IN · Shift+click = set OUT' }, ina, head)
+  const at = (e: PointerEvent) => Math.max(0, Math.min(1, (e.clientX - bar.getBoundingClientRect().left) / bar.clientWidth))
+  const seek = (e: PointerEvent) => {
+    const dur = engine.videoDuration(L().mediaId); if (!dur) return
+    const f = at(e)
+    if (e.altKey) { V().a = Math.min(f, V().b - 0.01); refreshAll(); return }
+    if (e.shiftKey) { V().b = Math.max(f, V().a + 0.01); refreshAll(); return }
+    const [a, b] = vspan(L(), dur)
+    vpos[i] = Math.max(a, Math.min(b, f * dur)); vmid[i] = L().mediaId
+  }
+  bar.addEventListener('pointerdown', (e) => {
+    bar.setPointerCapture(e.pointerId); seek(e)
+    const mv = (ev: PointerEvent) => { if (!ev.altKey && !ev.shiftKey) seek(ev) }
+    const up = () => { bar.removeEventListener('pointermove', mv); bar.removeEventListener('pointerup', up); uiHooks.commit() }
+    bar.addEventListener('pointermove', mv); bar.addEventListener('pointerup', up)
+  })
+  scrub = { i, bar, head, ina, time }
+  const modes = el('div', { class: 'seg' },
+    ...(['loop', 'ping', 'once'] as const).map((m) => {
+      const b = button(m === 'loop' ? '⟳ Loop' : m === 'ping' ? '⇄ Ping-pong' : '→| Once', () => { V().mode = m; if (m === 'once') restartVideo(i); refreshAll(); uiHooks.commit() }, id('vmode.' + m), 'small')
+      b.title = m === 'loop' ? 'Jump back to IN at the end' : m === 'ping' ? 'Bounce between IN and OUT' : 'Play IN→OUT once, then hold the last frame'
+      onRefresh(b, () => b.classList.toggle('on', V().mode === m))
+      return b
+    }))
+  const rev = toggle('▶ Forward', () => V().rev, (v) => (V().rev = v), id('vrev'))
+  rev.title = 'Direction: click to play backwards / forwards'
+  onRefresh(rev, () => { rev.textContent = V().rev ? '◀ Reverse' : '▶ Forward' })
+  const restart = button('⏮ Restart', () => restartVideo(i), id('vrestart'), 'small')
+  restart.dataset.key = 'Home'
+  restart.title = 'Back to the IN point (or OUT when reversed)'
+  const sync = select([
+    { v: 0, l: 'Free speed', t: 'Use the speed fader' },
+    { v: 1, l: '= 1 bar', t: 'IN→OUT lasts one bar of the BPM' },
+    { v: 2, l: '= 2 bars' }, { v: 4, l: '= 4 bars' }, { v: 8, l: '= 8 bars' }
+  ], () => V().bars, (v) => (V().bars = v))
+  sync.title = 'Lock the IN→OUT length to the tempo (in ping-pong, one pass = the chosen bars)'
+  const realRate = () => { const dur = engine.videoDuration(L().mediaId); const [a, b] = vspan(L(), dur || 1); return vrate(L(), b - a) }
+  const speed = slider({ label: 'Video speed', get: () => V().rate, set: (v) => { V().rate = v; if (V().bars) { V().bars = 0; refreshAll() } }, id: id('vrate'), def: 0.5,
+    fmt: (v) => V().bars ? `${realRate().toFixed(2)}× · ${V().bars} bar${V().bars > 1 ? 's' : ''} = ${((V().bars * 240) / clock.bpm).toFixed(1)} s` : `${speedRate(v).toFixed(2)}×` })
+  onRefresh(speed, () => speed.classList.toggle('dim', V().bars > 0))
+  // exact presets (the fader is curved, like the other speed faders)
+  const preset = (lab: string, x: number) => { const b = button(lab, () => { V().rate = Math.sqrt(x / 4); V().bars = 0; refreshAll(); uiHooks.commit() }, undefined, 'small'); b.title = `Play at ${lab}`; onRefresh(b, () => b.classList.toggle('on', !V().bars && Math.abs(speedRate(V().rate) - x) < 0.005)); return b }
+  const presets = el('div', { class: 'seg presets' }, preset('¼×', 0.25), preset('½×', 0.5), preset('1×', 1), preset('2×', 2), preset('4×', 4))
+  const range = el('div', { class: 'row two' },
+    slider({ label: 'IN', get: () => V().a, set: (v) => (V().a = Math.min(v, V().b - 0.01)), id: id('vin'), def: 0, fmt: (v) => fmtT(v * engine.videoDuration(L().mediaId)) }),
+    slider({ label: 'OUT', get: () => V().b, set: (v) => (V().b = Math.max(v, V().a + 0.01)), id: id('vout'), def: 1, fmt: (v) => fmtT(v * engine.videoDuration(L().mediaId)) }))
+  return section('Playback', el('div', { class: 'vs' }, bar, time), modes,
+    el('div', { class: 'row' }, rev, restart, sync), speed, presets, range)
+}
+function updateScrub() {
+  if (!scrub || !scrub.bar.isConnected || scrub.i !== show.selected) return
+  const l = show.scene.layers[scrub.i]
+  const dur = engine.videoDuration(l.mediaId); if (!dur) return
+  const a = Math.min(l.vid.a, l.vid.b), b = Math.max(l.vid.a, l.vid.b)
+  scrub.ina.style.left = `${a * 100}%`; scrub.ina.style.width = `${(b - a) * 100}%`
+  scrub.head.style.left = `${(vpos[scrub.i] / dur) * 100}%`
+  scrub.time.textContent = `${fmtT(vpos[scrub.i])} / ${fmtT(dur)}`
 }
 
 function mediaPool() {
@@ -985,15 +1104,20 @@ function mediaPool() {
   return box
 }
 
-async function addFiles(files: File[]) {
+async function addFiles(files: File[], slot?: number, toLayer = true) {
+  let last = ''
   for (const f of files) {
     if (!/^(video|image)\//.test(f.type)) { toast(`Skipped ${f.name}: not a video or image`); continue }
     const id = `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
     registerMedia(id, f.name, f)
-    L().mediaId = id
+    placeInMediaSet(id, slot)
+    if (slot !== undefined) slot++
+    last = id
     try { await putMedia({ id, name: f.name, blob: f }) } catch { toast('Could not store media for next session (storage full?)') }
   }
-  renderInspector()
+  if (last && toLayer) loadMedia(last)
+  else renderInspector()
+  renderMediaSet()
 }
 
 function registerMedia(id: string, name: string, blob: Blob) {
@@ -1001,6 +1125,114 @@ function registerMedia(id: string, name: string, blob: Blob) {
   mediaBlobs.set(id, blob)
   engine.addMedia(id, blob)
   link.send({ type: 'media-add', id, blob })
+  makeThumb(id, blob)
+}
+
+// ---------------------------------------------------------------- media set (global bank, 8 pages × 16 slots)
+const MS_PAGE = 16, MS_PAGES = 8
+let mediaSet: (string | null)[] = (() => {
+  try { const a = JSON.parse(localStorage.getItem('vj3d.mediaset') ?? '[]'); if (Array.isArray(a)) return a } catch { /* ignore */ }
+  return []
+})()
+while (mediaSet.length < MS_PAGE * MS_PAGES) mediaSet.push(null)
+let msPage = 0
+const mediaThumbs = new Map<string, string>()
+const saveMediaSet = () => localStorage.setItem('vj3d.mediaset', JSON.stringify(mediaSet))
+function placeInMediaSet(id: string, slot?: number) {
+  if (mediaSet.includes(id)) return
+  let i = slot !== undefined && slot < mediaSet.length && !mediaSet[slot] ? slot : -1
+  if (i < 0) { i = mediaSet.findIndex((x, k) => !x && k >= msPage * MS_PAGE); if (i < 0) i = mediaSet.findIndex((x) => !x) }
+  if (i < 0) { toast('Media set is full (128 slots)'); return }
+  mediaSet[i] = id
+  saveMediaSet()
+}
+function makeThumb(id: string, blob: Blob) {
+  const url = URL.createObjectURL(blob)
+  if (!blob.type.startsWith('video')) { mediaThumbs.set(id, url); renderMediaSet(); return }
+  const v = document.createElement('video')
+  v.muted = true; v.src = url; v.preload = 'auto'
+  v.addEventListener('loadeddata', () => { v.currentTime = Math.min(1, (v.duration || 2) / 3) }, { once: true })
+  v.addEventListener('seeked', () => {
+    const c = document.createElement('canvas'); c.width = 160; c.height = 90
+    c.getContext('2d')!.drawImage(v, 0, 0, 160, 90)
+    mediaThumbs.set(id, c.toDataURL('image/jpeg', 0.7))
+    URL.revokeObjectURL(url)
+    renderMediaSet()
+  }, { once: true })
+}
+/** Put a media from the set into the selected layer (Modul8 style: pick a slot, it lands in the layer). */
+function loadMedia(id: string) {
+  const l = L()
+  const wasEmpty = !l.gen
+  if (l.gen !== 'media') { setGenerator(l, 'media'); if (wasEmpty) l.blend = 'normal' }
+  l.mediaId = id
+  if (wasEmpty) {
+    const sideLive = (l.group === 'A' ? show.crossfade : 1 - show.crossfade) < 0.5
+    if (sideLive && !show.blackout) { l.opacity = 0; toast(`“${mediaNames.get(id)}” is ready in layer ${show.selected + 1} at 0: raise its fader to show it.`) }
+    else toast(`“${mediaNames.get(id)}” loaded in layer ${show.selected + 1} (side ${l.group}).`)
+  } else toast(`“${mediaNames.get(id)}” → layer ${show.selected + 1}`)
+  renderInspector(); refreshAll(); renderMediaSet()
+}
+async function removeMedia(id: string) {
+  show.scene.layers.forEach((x) => { if (x.mediaId === id) x.mediaId = '' })
+  mediaNames.delete(id); mediaBlobs.delete(id); mediaThumbs.delete(id); engine.removeMedia(id)
+  link.send({ type: 'media-remove', id })
+  mediaSet = mediaSet.map((x) => (x === id ? null : x)); saveMediaSet()
+  await deleteMedia(id)
+  renderInspector(); renderMediaSet()
+}
+const msEl = document.getElementById('mediaset')!
+const msFile = el('input', { type: 'file', accept: 'video/*,image/*', multiple: true, style: { display: 'none' } }) as HTMLInputElement
+let msTarget = 0
+msFile.addEventListener('change', () => { addFiles([...(msFile.files ?? [])], msTarget, false); msFile.value = '' })
+function renderMediaSet() {
+  msEl.innerHTML = ''
+  const pages = el('div', { class: 'ms-pages' })
+  for (let p = 0; p < MS_PAGES; p++) {
+    const used = mediaSet.slice(p * MS_PAGE, (p + 1) * MS_PAGE).some(Boolean)
+    const b = el('button', { class: `ms-page ${p === msPage ? 'on' : ''} ${used ? 'used' : ''}`, title: `Media page ${p + 1}` }, String(p + 1))
+    b.addEventListener('click', () => { msPage = p; renderMediaSet() })
+    pages.append(b)
+  }
+  msEl.append(el('div', { class: 'ms-head', title: 'Media set: drop videos or images on a slot. Click a slot to load it into the selected layer. Shift + 1…8 loads slot 1…8 of this page.' },
+    el('h4', {}, 'Media set'), el('span', { class: 'hint' }, `click → layer ${show.selected + 1}`), pages), msFile)
+  const grid = el('div', { class: 'ms-grid' })
+  for (let k = 0; k < MS_PAGE; k++) {
+    const idx = msPage * MS_PAGE + k
+    const id = mediaSet[idx]
+    const users = id ? show.scene.layers.map((x, n) => (x.gen === 'media' && x.mediaId === id ? n + 1 : 0)).filter(Boolean) : []
+    const slot = el('div', { class: `ms-slot ${id ? 'full' : ''} ${users.length ? 'used' : ''}`, title: id ? `${mediaNames.get(id) ?? '?'}${users.length ? ` · in layer ${users.join(', ')}` : ''}` : 'Empty: drop a file here or click to browse' },
+      id && mediaThumbs.get(id) ? el('img', { src: mediaThumbs.get(id)!, alt: '' }) : null,
+      el('span', { class: 'ms-num' }, String(k + 1)),
+      k < 8 ? el('span', { class: 'ms-key', title: `Shift + ${k + 1}` }, `⇧${k + 1}`) : null,
+      id ? null : el('span', { class: 'ms-plus' }, '+'),
+      users.length ? el('span', { class: 'ms-use' }, users.join(',')) : null,
+      id ? el('span', { class: 'ms-name' }, mediaNames.get(id) ?? '') : null)
+    if (id) {
+      const del = el('button', { class: 'ms-del', title: 'Remove from the media set (click twice)' }, '✕')
+      del.addEventListener('click', (e) => {
+        e.stopPropagation()
+        if (!del.classList.contains('armed')) {
+          del.classList.add('armed'); del.textContent = users.length ? `delete? (layer ${users.join(',')})` : 'delete?'
+          setTimeout(() => { if (del.isConnected) { del.classList.remove('armed'); del.textContent = '✕' } }, 3000)
+          return
+        }
+        removeMedia(id); toast(`Removed “${mediaNames.get(id) ?? 'media'}”`)
+      })
+      slot.append(del)
+    }
+    slot.addEventListener('click', () => { if (id) loadMedia(id); else { msTarget = idx; msFile.click() } })
+    slot.addEventListener('dragover', (e) => { e.preventDefault(); slot.classList.add('over') })
+    slot.addEventListener('dragleave', () => slot.classList.remove('over'))
+    slot.addEventListener('drop', (e) => {
+      e.preventDefault(); slot.classList.remove('over')
+      const files = [...(e.dataTransfer?.files ?? [])]
+      if (files.length) addFiles(files, idx, false)
+    })
+    grid.append(slot)
+  }
+  msEl.append(grid)
+  requestAnimationFrame(layout)
 }
 
 function renderFxTab() {
@@ -1147,11 +1379,27 @@ document.addEventListener('keydown', (e) => {
     return
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return
-  if (t.getAttribute('role') === 'slider' && k.startsWith('arrow')) return
+  const help = document.getElementById('help')!
+  if (help.classList.contains('open')) {
+    if (e.key === 'Escape' || e.key === '?') { e.preventDefault(); help.classList.remove('open') }
+    return // keys don't fire the show behind the help
+  }
+  if (t.getAttribute('role') === 'slider' && (k.startsWith('arrow') || k === 'home' || k === 'end')) return
+  if (e.key === 'Home') {
+    e.preventDefault()
+    const l = L()
+    if (l.gen === 'media' && l.mediaId && engine.videoDuration(l.mediaId)) { restartVideo(show.selected); toast(`Layer ${show.selected + 1}: video restarted`) }
+    return
+  }
   const ci = CLIP_KEYS.indexOf(k)
   if (ci >= 0 && !e.metaKey && !e.ctrlKey) {
     e.preventDefault()
     if (e.shiftKey) storeClip(ci); else recallClip(ci)
+    return
+  }
+  if (e.shiftKey && /^Digit[1-8]$/.test(e.code)) {
+    const id = mediaSet[msPage * MS_PAGE + parseInt(e.code.slice(5)) - 1]
+    if (id) loadMedia(id)
     return
   }
   if (k >= '1' && k <= '6') { show.selected = parseInt(k) - 1; renderInspector(); highlightSel(); return }
@@ -1180,7 +1428,7 @@ document.addEventListener('keydown', (e) => {
 let lastT = performance.now()
 let fpsFrames = 0, fpsT = performance.now()
 let randVal = Math.random(), lastBeatInt = 0
-let lastPersist = 0, lastVideoSync = 0
+let lastPersist = 0
 
 function tick(renderPreview: boolean) {
   const now = performance.now()
@@ -1228,25 +1476,19 @@ function tick(renderPreview: boolean) {
   show.scene.layers.forEach((l, i) => (layerTimes[i] += dt * speedRate(l.speed) * speedRate(show.masterSpeed ?? 0.5)))
   const au = { level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high }
   // the audience never sees solo: it is a cue on the control-room monitor only
-  const frame = buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, true)
+  const vids = stepVideos(dt)
+  const frame = buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, true, vids)
   const cue = show.scene.layers.some((l) => l.solo && l.gen)
   lastFrame = frame
   link.send({ type: 'frame', frame })
-  if (renderPreview && previewScale > 0) engine.render(cue ? buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft) : frame)
+  if (renderPreview && previewScale > 0) engine.render(cue ? buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, false, vids) : frame)
 
-  // keep output videos in sync with the control-room copies
-  if (now - lastVideoSync > 1000) {
-    lastVideoSync = now
-    const used = new Set(show.scene.layers.filter((l) => l.gen === 'media' && l.mediaId).map((l) => l.mediaId))
-    for (const id of used) {
-      const t = engine.videoTime(id)
-      if (t !== null) link.send({ type: 'video-sync', id, time: t })
-    }
-  }
+  // output videos follow the playhead carried in each frame (vt / vr)
   if (now - lastPersist > 2000) { lastPersist = now; persist() }
 
   if (renderPreview) {
     updateMeters(mods)
+    updateScrub()
     // live modulation ticks for the selected layer
     const lf = frame.layers[show.selected]
     for (const r of liveRows) {
@@ -1310,6 +1552,7 @@ function rebuildAll(resetTab = true) {
   renderInspector()
   renderClips()
   renderQuickFx()
+  renderMediaSet()
   refreshAll()
 }
 
@@ -1323,7 +1566,9 @@ async function boot() {
   setPerform(localStorage.getItem('vj3d.perform') === '1')
   lastSnap = snap(); refreshUndo()
   const stored = await allMedia()
-  for (const m of stored) registerMedia(m.id, m.name, m.blob)
+  for (const m of stored) { registerMedia(m.id, m.name, m.blob); placeInMediaSet(m.id) }
+  mediaSet = mediaSet.map((x) => (x && mediaNames.has(x) ? x : null)); saveMediaSet()
+  renderMediaSet()
   if (stored.length) renderInspector()
   if ('getScreenDetails' in window) {
     // only query silently if already permitted

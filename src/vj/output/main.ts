@@ -6,6 +6,7 @@ import type { Frame } from '../types'
 const canvas = document.getElementById('out') as HTMLCanvasElement
 const overlay = document.getElementById('overlay') as HTMLDivElement
 const engine = new Engine(canvas)
+;(window as any).__vj = { engine }
 // GPU reset (driver crash, projector hot-plug): reload; the control room re-sends media on hello.
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); setTimeout(() => location.reload(), 500) })
 engine.warmup()
