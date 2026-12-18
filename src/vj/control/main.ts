@@ -66,10 +66,13 @@ const link = new Link((m) => {
 const leftCol = document.getElementById('left')!
 const stateBanner = document.getElementById('state-banner')!
 function layout() {
-  const w = leftCol.clientWidth
+  // fit the monitor so master + clip bank stay visible under it
+  const availH = Math.max(240, window.innerHeight * (document.body.classList.contains('perform') ? 0.5 : 0.55))
+  const w = Math.min(leftCol.clientWidth - 16, (availH - 4) / (1 / outAspect + 1 / (LAYER_COUNT * 16 / 9)))
   const thumbH = w / LAYER_COUNT / (16 / 9)
   const h = Math.round(w / outAspect + thumbH + 4)
   monitor.style.width = `${w}px`
+  ;(monitor.parentElement as HTMLElement).style.width = `${w}px`
   monitor.style.height = `${h}px`
   engine.setSize(w, h, Math.max(0.25, previewScale))
   document.documentElement.style.setProperty("--toph", `${top.offsetHeight}px`)
@@ -222,12 +225,23 @@ showFile.addEventListener('change', async () => {
   } catch (e: any) { toast(`Could not load: ${e.message}`) }
 })
 
+// Perform mode: hides editing panels, keeps preview, mixer faders, clips, FX and panic controls big.
+const modeBtn = el('button', { class: 'mode', title: 'Switch between Edit (everything) and Perform (only what you need live). Key: `' })
+function setPerform(on: boolean) {
+  document.body.classList.toggle('perform', on)
+  modeBtn.textContent = on ? '● PERFORM  (switch to Edit)' : '✎ EDIT  (switch to Perform)'
+  modeBtn.classList.toggle('on', on)
+  localStorage.setItem('vj3d.perform', on ? '1' : '0')
+  requestAnimationFrame(layout)
+}
+modeBtn.addEventListener('click', () => setPerform(!document.body.classList.contains('perform')))
+
 top.append(
   el('div', { class: 'brand' }, el('b', {}, '3D'), 'SoundViz', el('small', {}, ' VJ')),
   el('div', { class: 'grp' },
     button('Open output', () => openOutput(screens[parseInt(screenSel.value)]), undefined, 'primary'),
     screenSel,
-    button('Find screens', async () => { await detectScreens(); renderScreens(); if (screens.length) toast(`${screens.length} screen(s) found`) }),
+    button('Find screens', async () => { await detectScreens(); renderScreens(); if (screens.length) toast(`${screens.length} screen(s) found`) }, undefined, 'edit-only'),
     button('Fullscreen', () => {
       link.send({ type: 'cmd', cmd: 'fullscreen' })
       setTimeout(() => {
@@ -235,10 +249,10 @@ top.append(
         else if (!outInfo.fullscreen) toast('The browser needs one click on the output window itself: double-click it (or press F there) to go fullscreen.')
       }, 1300)
     }),
-    button('Identify', () => link.send({ type: 'cmd', cmd: 'identify' })),
-    button('Close', () => link.send({ type: 'cmd', cmd: 'close' })),
+    button('Identify', () => link.send({ type: 'cmd', cmd: 'identify' }), undefined, 'edit-only'),
+    button('Close', () => link.send({ type: 'cmd', cmd: 'close' }), undefined, 'edit-only'),
     select([{ v: 1, l: 'Out 100%' }, { v: 0.75, l: 'Out 75%' }, { v: 0.5, l: 'Out 50%' }], () => show.outScale,
-      (v) => { show.outScale = v; link.send({ type: 'scale', scale: v }) }),
+      (v) => { show.outScale = v; link.send({ type: 'scale', scale: v }) }, 'edit-only'),
     outStatus),
   el('div', { class: 'grp' }, el('span', { class: 'lbl' }, 'Audio'), audioSel, devSel, fileInput,
     slider({ label: 'Gain', get: () => audio.gain / 3, set: (v) => (audio.gain = v * 3), def: 1 / 3, fmt: (v) => `${(v * 3).toFixed(1)}×`, cls: 'mini', id: 'audio.gain' }),
@@ -249,7 +263,7 @@ top.append(
     button('×2', () => { clock.setBpm(clock.bpm * 2); refreshAll() }),
     button('Sync', () => clock.resync(), 'resync'),
     toggle('Auto BPM', () => clock.autoBpm, (v) => (clock.autoBpm = v), 'autobpm')),
-  el('div', { class: 'grp' }, midiBtn,
+  el('div', { class: 'grp' }, modeBtn, el('span', { class: 'grp edit-only' }, midiBtn,
     button('Save show', () => {
       persist()
       const blob = new Blob([JSON.stringify(show, null, 1)], { type: 'application/json' })
@@ -261,6 +275,7 @@ top.append(
       if (!confirm('Reset the whole show (layers, FX, clips)?')) return
       show = defaultShow(); rebuildAll()
     }),
+    ),
     button('Help', () => document.getElementById('help')!.classList.toggle('open')),
     fpsEl)
 )
@@ -785,6 +800,7 @@ document.addEventListener('keydown', (e) => {
     case 'arrowdown': L().opacity = Math.max(0, L().opacity - 0.05); break
     case 'enter': clock.resync(); break
     case '?': document.getElementById('help')!.classList.toggle('open'); break
+    case '`': setPerform(!document.body.classList.contains('perform')); break
     default: return
   }
   refreshAll()
@@ -921,6 +937,7 @@ async function boot() {
   new ResizeObserver(layout).observe(leftCol)
   registerMidiTargets()
   rebuildAll()
+  setPerform(localStorage.getItem('vj3d.perform') === '1')
   const stored = await allMedia()
   for (const m of stored) registerMedia(m.id, m.name, m.blob)
   if (stored.length) renderInspector()
