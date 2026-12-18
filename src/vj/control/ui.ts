@@ -131,8 +131,8 @@ export function select<T extends string | number>(options: { v: T; l: string }[]
 }
 
 /** A modulatable parameter: fader + modulation source + amount. */
-export function paramRow(label: string, get: () => Param, id?: string, def?: number) {
-  const s = slider({ label, get: () => get().v, set: (v) => (get().v = v), id, def })
+export function paramRow(label: string, get: () => Param, id?: string, def?: number, fmt?: (v: number) => string) {
+  const s = slider({ label, get: () => get().v, set: (v) => (get().v = v), id, def, fmt })
   const src = select(MOD_SOURCES.map((m) => ({ v: m, l: m === 'none' ? 'mod: off' : `mod: ${m}` })), () => get().mod.src, (v) => (get().mod.src = v), 'mod-src')
   const amt = slider({
     label: '', get: () => (get().mod.amt + 1) / 2, set: (v) => (get().mod.amt = v * 2 - 1), def: 0.5,

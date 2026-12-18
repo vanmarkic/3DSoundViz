@@ -148,7 +148,8 @@ body.learning [data-midi].mapped { outline: 1px solid var(--ok); }
 #state-banner { position: absolute; left: 0; right: 0; bottom: 0; display: none; text-align: center; font-weight: 800; letter-spacing: .08em; padding: 8px; background: rgba(54,198,255,.85); color: #001018; }
 #state-banner.on { display: block; }
 #state-banner.blackout { background: #e11; color: #fff; animation: blink 1s steps(2) infinite; }
-.tog.danger { font-weight: 800; padding: 8px 14px; border-color: #e11; color: #ff8a8a; }
+.tog.danger { font-weight: 800; padding: 8px 14px; }
+.tog.danger.on { background: #e11 !important; border-color: #e11 !important; color: #fff !important; }
 .slider.vertical label { justify-content: center; }
 
 .link { color: var(--acc2); font-size: 11px; }
@@ -164,3 +165,17 @@ body.perform .clip-grid { gap: 6px; }
 body.perform .clip .key { font-size: 13px; }
 body.perform .slider.vertical .track { height: 240px; width: 40px; }
 body.perform #quickfx .slider .track { height: 26px; }
+
+/* round 2 */
+#top .grp { flex-shrink: 0; }
+.out-status { width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; }
+#top select.dev { width: 130px; }
+#thumb-labels span.next { color: var(--acc2); font-size: 9px; }
+.strip.muted .slider .fill { background: #555 !important; }
+.strip.muted { opacity: .6; }
+body.perform .strip[data-group=A] .strip-head::after { content: 'A'; color: var(--dim); font-size: 10px; }
+body.perform .strip[data-group=B] .strip-head::after { content: 'B'; color: var(--acc2); font-size: 10px; font-weight: 700; }
+.countdown { color: var(--ok); font-size: 11px; min-width: 130px; }
+.onair { font-size: 11px; color: var(--dim); }
+.onair.live { color: #ff6b6b; font-weight: 700; }
+button.mode .dim { opacity: .5; }

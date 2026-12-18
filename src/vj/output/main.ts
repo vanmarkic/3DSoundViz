@@ -62,7 +62,7 @@ document.addEventListener('dblclick', () => {
   else goFullscreen()
 })
 document.addEventListener('click', () => {
-  if (!document.fullscreenElement && overlay.style.opacity === '1') goFullscreen()
+  if (!document.fullscreenElement && overlay.style.opacity === '1' && !overlay.textContent?.startsWith('OUTPUT')) goFullscreen()
 })
 document.addEventListener('keydown', (e) => {
   if (e.key === 'f' || e.key === 'F') goFullscreen()
@@ -86,7 +86,7 @@ function loop() {
   requestAnimationFrame(loop)
   const now = performance.now()
   if (last) {
-    if (overlay.textContent?.startsWith('Waiting')) showOverlay('Double-click or press F for fullscreen', 2500)
+    if (overlay.textContent?.startsWith('Waiting')) showOverlay('Click here to go fullscreen', 20000)
     engine.render(last)
     frames++
   }
