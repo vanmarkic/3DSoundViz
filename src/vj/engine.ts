@@ -215,6 +215,11 @@ export class Engine {
   private layerRT: THREE.WebGLRenderTarget[] = []
   private compRT: THREE.WebGLRenderTarget
   private nextRT: THREE.WebGLRenderTarget // off-air group preview (control room)
+  private previewRT: THREE.WebGLRenderTarget // selected layer alone (control room)
+  /** Layer shown in the PREVIEW pane (control room). */
+  previewLayer = 0
+  /** Show the PREVIEW and NEXT panes beside PROGRAM (control room). */
+  panes = true
   private fbRT: THREE.WebGLRenderTarget[]
   private fbIndex = 0
   private genMats = new Map<string, THREE.ShaderMaterial>()
@@ -277,6 +282,7 @@ export class Engine {
     for (let i = 0; i < LAYER_COUNT; i++) this.layerRT.push(new THREE.WebGLRenderTarget(this.w, this.h, rtOpts))
     this.compRT = new THREE.WebGLRenderTarget(this.w, this.h, { depthBuffer: false })
     this.nextRT = new THREE.WebGLRenderTarget(this.w, this.h, { depthBuffer: false })
+    this.previewRT = new THREE.WebGLRenderTarget(this.w, this.h, { depthBuffer: false })
     this.fbRT = [0, 1].map(() => new THREE.WebGLRenderTarget(this.w, this.h, { depthBuffer: false }))
 
     const uniforms: Record<string, THREE.IUniform> = { uAspect: { value: 16 / 9 } }
@@ -335,14 +341,30 @@ export class Engine {
     this.h = Math.max(16, Math.round(prog.h * dpr * scale))
     this.aspect = prog.w / prog.h
     for (const rt of [...this.layerRT, this.compRT, ...this.fbRT]) rt.setSize(this.w, this.h)
-    this.nextRT.setSize(Math.max(16, this.w >> 2), Math.max(16, this.h >> 2))
+    this.nextRT.setSize(Math.max(16, this.w >> 1), Math.max(16, this.h >> 1))
+    this.previewRT.setSize(Math.max(16, this.w >> 1), Math.max(16, this.h >> 1))
   }
 
-  /** In thumbnail mode the program monitor sits on top and six layer monitors below it. */
+  /** Control-room layout: a row of 6 layer thumbnails on top; under it PROGRAM (2/3 of the width)
+   *  and, on its right, PREVIEW (selected layer) above NEXT (the off-air side). */
+  monitorLayout() {
+    const thumbH = this.cssW / LAYER_COUNT / (16 / 9)
+    const top = thumbH + 4
+    const progW = this.panes ? Math.round(this.cssW * 2 / 3) : this.cssW
+    const progH = Math.max(1, this.cssH - top)
+    const sideX = progW + 4, sideW = Math.max(1, this.cssW - sideX)
+    const paneH = Math.max(1, (progH - 4) / 2)
+    return {
+      thumbH,
+      program: { x: 0, y: top, w: progW, h: progH },
+      preview: { x: sideX, y: top, w: sideW, h: paneH },
+      next: { x: sideX, y: top + paneH + 4, w: sideW, h: paneH }
+    }
+  }
+
   programRect() {
     if (!this.opts.thumbs) return { x: 0, y: 0, w: this.cssW, h: this.cssH }
-    const thumbH = this.cssW / (LAYER_COUNT + 1) / (16 / 9)
-    return { x: 0, y: thumbH + 4, w: this.cssW, h: Math.max(1, this.cssH - thumbH - 4) }
+    return this.monitorLayout().program
   }
 
   // ---- media ----
@@ -637,7 +659,8 @@ export class Engine {
       f.layers.forEach((l, i) => {
         const active = l.on && l.opacity > 0.001 && l.gen !== ''
         // the control room also renders faded-out layers so their thumbnails stay live
-        if (active || (this.opts.thumbs && l.on && l.alpha > 0.001)) this.renderLayer(i, l, f)
+        const cued = this.opts.thumbs && i === this.previewLayer && l.gen !== ''
+        if (active || cued || (this.opts.thumbs && l.on && l.alpha > 0.001)) this.renderLayer(i, l, f)
         cu[`uT${i}`].value.set(l.scale, l.rot, l.x, l.y)
         cu[`uM${i}`].value.set(active ? l.opacity : 0, l.blend, l.mirror, l.invert)
         const lf = l.lfx ?? [0, 0, 0, 0]
@@ -652,6 +675,13 @@ export class Engine {
           cu[`uM${i}`].value.x = a
         })
         this.drawQuad(this.compMat, this.nextRT)
+        // the selected layer alone, at full strength over black, with its own transform and layer FX
+        f.layers.forEach((l, i) => {
+          const sel = i === this.previewLayer && l.gen !== ''
+          cu[`uM${i}`].value.x = sel ? 1 : 0
+          if (sel) cu[`uM${i}`].value.y = 0
+        })
+        this.drawQuad(this.compMat, this.previewRT)
       }
 
       const fx = f.fx
@@ -698,15 +728,21 @@ export class Engine {
     r.render(this.quadScene, this.cam)
 
     if (this.opts.thumbs) {
-      const tw = this.cssW / (LAYER_COUNT + 1)
-      const th = prog.y - 4
-      for (let i = 0; i <= LAYER_COUNT; i++) {
-        r.setViewport(i * tw + 1, H - th, tw - 2, th)
+      const lay = this.monitorLayout()
+      const tw = this.cssW / LAYER_COUNT
+      const th = lay.thumbH
+      this.quad.material = this.copyMat
+      for (let i = 0; i < LAYER_COUNT; i++) {
         const l = f.layers[i]
-        if (i === LAYER_COUNT) this.copyMat.uniforms.uSrc.value = this.nextRT.texture
-        else this.copyMat.uniforms.uSrc.value = l && l.gen && l.on && l.alpha > 0.001 ? this.layerRT[i].texture : null
-        if (!this.copyMat.uniforms.uSrc.value) continue
-        this.quad.material = this.copyMat
+        const show = l && l.gen && ((l.on && l.alpha > 0.001) || i === this.previewLayer)
+        if (!show) continue
+        r.setViewport(i * tw + 1, H - th, tw - 2, th)
+        this.copyMat.uniforms.uSrc.value = this.layerRT[i].texture
+        r.render(this.quadScene, this.cam)
+      }
+      if (this.panes) for (const [rect, rt] of [[lay.preview, this.previewRT], [lay.next, this.nextRT]] as const) {
+        r.setViewport(rect.x, H - rect.y - rect.h, rect.w, rect.h)
+        this.copyMat.uniforms.uSrc.value = rt.texture
         r.render(this.quadScene, this.cam)
       }
     }
