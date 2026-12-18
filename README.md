@@ -25,6 +25,10 @@ Live: https://vanmarkic.github.io/3DSoundViz/
 - **Random look** (N) builds a scene on the off-air crossfader group; **Autopilot** (P) crossfades to a new look or a stored clip every 2–32 bars.
 - MIDI learn for faders, buttons and clips (Web MIDI). Keyboard shortcuts (press `?`).
 - Show save/load as JSON; state autosaves in the browser; dropped media is kept in IndexedDB.
+- Undo / redo (Ctrl/Cmd + Z) for layers and FX; “Reset to default” per layer.
+- Precise faders: drag moves from the current value (Shift = fine), click jumps, double-click resets, arrow keys and wheel nudge.
+- Shortcut keys shown on the buttons (hide them from the ☰ menu); Edit and Perform modes.
+- Installable as an app (PWA): own window, dock icon, works offline after the first visit.
 
 ## How the output works
 
