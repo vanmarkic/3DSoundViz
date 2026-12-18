@@ -16,17 +16,11 @@
   <header id="top"></header>
   <main>
     <section id="left">
-      <div id="monitor-wrap">
-        <div id="thumb-labels"></div>
-        <canvas id="monitor"></canvas>
-        <div class="prog-label">PROGRAM</div>
-        <div id="state-banner"></div>
-      </div>
+      <div class="zone-h">Layers</div>
+      <div id="mixer"></div>
       <div id="master"></div>
-      <div id="clips"></div>
-      <div id="mediaset"></div>
+      <div id="quickfx"></div>
     </section>
-    <section id="mid"><div id="mixer"></div><div id="deck"></div><div id="quickfx"></div></section>
     <section id="inspector">
       <nav id="tabs">
         <button data-tab="layer" class="on">Layer</button>
@@ -34,6 +28,18 @@
         <button data-tab="mod">LFO · MIDI</button>
       </nav>
       <div id="insp-body"></div>
+      <div id="deck"></div>
+      <div id="perf-slot"></div>
+    </section>
+    <section id="right">
+      <div id="monitor-wrap">
+        <div id="thumb-labels"></div>
+        <canvas id="monitor"></canvas>
+        <div class="prog-label">PROGRAM</div>
+        <div id="state-banner"></div>
+      </div>
+      <div id="clips"></div>
+      <div id="mediaset"></div>
     </section>
   </main>
   <div id="toast"></div>
@@ -43,9 +49,9 @@
       <ol>
         <li><b>Open output</b> opens the projector window. With two screens, click <b>Find screens</b> first (Chrome/Edge), pick the screen, then <b>Open output</b>. Double-click the output (or press F there) for fullscreen.</li>
         <li><b>Audio</b>: pick mic/line-in, a browser tab or system audio (tick “share audio”), or an audio file. Without audio, everything follows the BPM clock.</li>
-        <li><b>Layers</b>: six layers, 1 at the bottom. Click a strip to edit it on the right. Each layer has a blend mode and belongs to group A or B for the crossfader.</li>
+        <li><b>Layers</b>: six layers in the left column, layer 1 is drawn first (at the bottom of the mix). Click a layer row to edit it in the middle panels. Each layer has a blend mode and belongs to group A or B for the crossfader.</li>
         <li><b>Clips</b>: click an empty pad (or Shift + key) to store the current look; click a full pad (or its key) to launch it; Shift-click overwrites, right-click renames. “Fade” sets a transition time.</li>
-        <li><b>Faders</b>: drag to change from where they are (Shift = fine), click to jump, double-click to reset, arrow keys or the wheel to nudge once you have clicked it (otherwise the wheel scrolls the page). The small tick marks the default.</li>
+        <li><b>Faders</b>: drag to change from where they are (Shift = fine), click to jump, double-click to reset, arrow keys or the wheel to nudge once you have clicked it (otherwise the wheel scrolls the page). The small tick marks the default. You can also drag any number left / right to change it.</li>
       </ol>
       <table>
         <tr><td>Space</td><td>Tap tempo</td><td>Enter</td><td>Resync beat</td></tr>
