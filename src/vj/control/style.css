@@ -25,6 +25,7 @@ input[type=number], input[type=text] { background: #0f0f13; border: 1px solid va
 .brand small { color: var(--acc2); font-weight: 700; }
 .out-status { color: var(--dim); font-size: 11px; padding: 2px 6px; border-radius: 3px; border: 1px solid var(--line); }
 .out-status.live { color: #001b0b; background: var(--ok); border-color: var(--ok); }
+.out-status.live.windowed { background: var(--acc2); border-color: var(--acc2); color: #001018; }
 .out-status.live.slow { background: var(--warn); border-color: var(--warn); }
 .fps { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 44px; }
 .bpm { width: 64px; font-variant-numeric: tabular-nums; }
@@ -143,3 +144,9 @@ body.learning [data-midi].mapped { outline: 1px solid var(--ok); }
 .code-in { width: 100%; min-height: 220px; resize: vertical; background: #08080b; color: #cfe; border: 1px solid var(--line); border-radius: 4px; padding: 6px; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; user-select: text; tab-size: 2; }
 .code-err { margin: 0; font: 11px/1.4 ui-monospace, Menlo, monospace; color: var(--ok); white-space: pre-wrap; max-height: 90px; overflow: auto; }
 .code-err.bad { color: #ff6b6b; }
+
+#state-banner { position: absolute; left: 0; right: 0; bottom: 0; display: none; text-align: center; font-weight: 800; letter-spacing: .08em; padding: 8px; background: rgba(54,198,255,.85); color: #001018; }
+#state-banner.on { display: block; }
+#state-banner.blackout { background: #e11; color: #fff; animation: blink 1s steps(2) infinite; }
+.tog.danger { font-weight: 800; padding: 8px 14px; border-color: #e11; color: #ff8a8a; }
+.slider.vertical label { justify-content: center; }
