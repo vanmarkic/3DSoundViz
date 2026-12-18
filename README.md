@@ -19,7 +19,10 @@ Live: https://vanmarkic.github.io/3DSoundViz/
 - Master FX: feedback trails (zoom/rotate), kaleidoscope, pixelate, mirror, RGB split, glitch, hue shift, brightness/contrast/saturation, posterize, vignette, invert.
 - Modulation on every parameter: audio level, bass, mid, high, beat pulse, 2 BPM-synced LFOs, random per beat.
 - Tempo: tap, auto-BPM from audio onsets, ½ / ×2, resync.
-- 16-slot clip bank with thumbnails and timed fades.
+- Per-layer FX: luma key (black = transparent), pixelate, RGB split, beat strobe.
+- **Live GLSL** layer: write a fragment shader in the control room; it compiles as you type and keeps the last good version on errors.
+- 16-slot clip bank with thumbnails, timed fades and launch quantized to the beat or bar.
+- **Random look** (N) builds a scene on the off-air crossfader group; **Autopilot** (P) crossfades to a new look or a stored clip every 2–32 bars.
 - MIDI learn for faders, buttons and clips (Web MIDI). Keyboard shortcuts (press `?`).
 - Show save/load as JSON; state autosaves in the browser; dropped media is kept in IndexedDB.
 

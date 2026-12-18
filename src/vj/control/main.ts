@@ -43,6 +43,7 @@ audio.onOnset = (t) => clock.onset(t)
 
 // ---------------------------------------------------------------- engine + link
 const monitor = document.getElementById('monitor') as HTMLCanvasElement
+monitor.addEventListener('webglcontextlost', (e) => { e.preventDefault(); persist(); setTimeout(() => location.reload(), 500) })
 const engine = new Engine(monitor, { thumbs: !location.search.includes('nothumbs'), preserve: !location.search.includes('nopreserve') })
 engine.warmup()
 ;(window as any).__vj = { engine, get show() { return show } }
@@ -226,6 +227,7 @@ top.append(
     screenSel,
     button('Find screens', async () => { await detectScreens(); renderScreens(); if (screens.length) toast(`${screens.length} screen(s) found`) }),
     button('Fullscreen', () => link.send({ type: 'cmd', cmd: 'fullscreen' })),
+    button('Close', () => link.send({ type: 'cmd', cmd: 'close' })),
     select([{ v: 1, l: 'Out 100%' }, { v: 0.75, l: 'Out 75%' }, { v: 0.5, l: 'Out 50%' }], () => show.outScale,
       (v) => { show.outScale = v; link.send({ type: 'scale', scale: v }) }),
     outStatus),
@@ -803,6 +805,8 @@ function tick(renderPreview: boolean) {
       const alive = now - outInfoTime < 2500
       outStatus.textContent = alive && outInfo ? `OUT ${outInfo.w}×${outInfo.h} · ${outInfo.fps} fps${outInfo.fullscreen ? ' · FULL' : ''}` : 'no output'
       outStatus.classList.toggle('live', alive)
+      outStatus.classList.toggle('slow', alive && !!outInfo && outInfo.fps < 45)
+      outStatus.title = alive && outInfo && outInfo.fps < 45 ? 'Output below 45 fps: lower Out %, mute unused layers or lighten 3D layers' : ''
     }
   }
 }
