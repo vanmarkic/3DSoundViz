@@ -230,6 +230,10 @@ export class Engine {
   private aspect = 16 / 9
   private opts: EngineOptions
   onWebcamError: ((e: Error) => void) | null = null
+  private codeMats = new Map<string, THREE.ShaderMaterial>()
+  private codeLast: (string | null)[] = new Array(LAYER_COUNT).fill(null)
+  /** Last compile error per layer for the live-code generator ('' = ok). */
+  readonly codeErrors: string[] = new Array(LAYER_COUNT).fill('')
 
   constructor(canvas: HTMLCanvasElement, opts: EngineOptions = {}) {
     this.opts = opts
@@ -453,6 +457,10 @@ export class Engine {
       this.drawQuad(m, rt)
       return
     }
+    if (l.gen === 'code') {
+      const m = this.codeMaterial(i, l.code)
+      if (m) { this.setGenUniforms(m, l, f); this.drawQuad(m, rt); return }
+    }
     if (l.gen === 'text') {
       const t = this.textTexture(i, l.text)
       const m = this.textMat
@@ -466,6 +474,43 @@ export class Engine {
     this.renderer.setRenderTarget(rt)
     this.renderer.setClearColor(0x000000, 1)
     this.renderer.clear()
+  }
+
+  /** Compile-check user GLSL as GLSL ES 1.00; keep the last good material when it fails. */
+  private codeMaterial(i: number, code: string): THREE.ShaderMaterial | null {
+    let m = this.codeMats.get(code)
+    if (!m) {
+      const err = this.checkFragment(code)
+      if (err) {
+        this.codeErrors[i] = err
+        const last = this.codeLast[i]
+        return last !== null ? this.codeMats.get(last) ?? null : null
+      }
+      m = this.genMat(code, {})
+      this.codeMats.set(code, m)
+      // drop materials nobody uses any more
+      for (const [k, mat] of this.codeMats) {
+        if (k !== code && !this.codeLast.includes(k)) { mat.dispose(); this.codeMats.delete(k) }
+      }
+    }
+    this.codeErrors[i] = ''
+    this.codeLast[i] = code
+    return m
+  }
+
+  private checkFragment(code: string): string {
+    const gl = this.renderer.getContext()
+    const sh = gl.createShader(gl.FRAGMENT_SHADER)
+    if (!sh) return 'no shader'
+    const head = 'precision highp float;\nvarying vec2 vUv;\n' + SHADER_HEADER.replace('varying vec2 vUv;', '')
+    const offset = head.split('\n').length - 1
+    gl.shaderSource(sh, head + code)
+    gl.compileShader(sh)
+    const ok = gl.getShaderParameter(sh, gl.COMPILE_STATUS)
+    const log = ok ? '' : (gl.getShaderInfoLog(sh) || 'compile error')
+      .replace(/ERROR: \d+:(\d+):/g, (_, n) => `line ${Number(n) - offset}:`)
+    gl.deleteShader(sh)
+    return log
   }
 
   render(f: Frame) {

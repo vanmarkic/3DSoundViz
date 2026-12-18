@@ -24,6 +24,7 @@ export interface LayerState {
   gen: string // generator id ('' = empty)
   mediaId: string // for media generators
   text: string // for text generator
+  code: string // GLSL body for the live-code generator
   opacity: number
   blend: BlendMode
   group: 'A' | 'B'
@@ -115,6 +116,7 @@ export interface LayerFrame {
   gen: string
   mediaId: string
   text: string
+  code: string
   time: number
   opacity: number // effective (after mute/solo/crossfader)
   alpha: number // layer fader alone, used for preview thumbnails

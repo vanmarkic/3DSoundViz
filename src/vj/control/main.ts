@@ -5,7 +5,7 @@ import { Clock } from '../clock'
 import { Link, type Msg } from '../sync'
 import { Midi } from '../midi'
 import { putMedia, deleteMedia, allMedia } from '../store'
-import { GENERATORS, genById } from '../gen'
+import { DEFAULT_CODE, GENERATORS, genById } from '../gen'
 import {
   buildFrame, clone, defaultShow, lerpInto, randomizeLayer, randomizeScene, loadShow, makeLayer, normalizeShow, saveShow, setGenerator, speedRate,
   type ModInputs
@@ -480,6 +480,27 @@ function renderLayerTab() {
   const g = genById(l.gen)
   if (!g) return
 
+  if (g.id === 'code') {
+    const ta = el('textarea', { class: 'code-in', spellcheck: 'false' }) as HTMLTextAreaElement
+    ta.value = l.code
+    const errBox = el('pre', { class: 'code-err' })
+    let t = 0
+    ta.addEventListener('input', () => {
+      clearTimeout(t)
+      t = window.setTimeout(() => { L().code = ta.value }, 400)
+    })
+    ta.addEventListener('keydown', (e) => {
+      e.stopPropagation()
+      if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end') }
+    })
+    onRefresh(errBox, () => {
+      const err = engine.codeErrors[show.selected]
+      errBox.textContent = err ? err.trim() : 'compiled ✓'
+      errBox.classList.toggle('bad', !!err)
+    })
+    inspector.append(section('Live GLSL (compiles as you type; errors keep the last good version)', ta, errBox,
+      button('Reset example', () => { L().code = DEFAULT_CODE; renderInspector() }, undefined, 'small')))
+  }
   if (g.id === 'text') {
     const inp = el('input', { type: 'text', class: 'text-in', value: l.text, placeholder: 'Text…' }) as HTMLInputElement
     inp.addEventListener('input', () => (L().text = inp.value))
