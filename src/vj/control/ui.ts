@@ -188,7 +188,7 @@ export function paramRow(label: string, get: () => Param, id?: string, def?: num
   const s = slider({ label, get: () => get().v, set: (v) => (get().v = v), id, def, fmt, cls: label === 'Hue' ? 'hue' : undefined })
   const extra = modExtras.list()
   const cur = get().mod.src
-  if (cur.startsWith('s') && cur.includes('.') && !extra.some((o) => o.v === cur)) extra.push({ v: cur, l: cur })
+  if (/^[sl]\d\./.test(cur) && !extra.some((o) => o.v === cur)) extra.push({ v: cur, l: cur })
   const opts = [
     ...MOD_SOURCES.map((m) => ({ v: m as string, l: m === 'none' ? 'mod: off' : `mod: ${m}` })),
     ...extra.map((o) => ({ v: o.v, l: `mod: ${o.l}` }))
