@@ -178,11 +178,22 @@ export function select<T extends string | number>(options: { v: T; l: string; t?
   return s
 }
 
+/** Extra modulation sources (stems), provided by main: value + readable label. */
+export const modExtras: { list: () => { v: string; l: string }[] } = { list: () => [] }
+const modLabel = (v: string) => modExtras.list().find((o) => o.v === v)?.l ?? v
+
 /** A modulatable parameter: fader + a small ∿ chip that opens the modulation (source + amount).
  *  The modulation row only shows when a source is set or the chip is opened, so rows stay one line high. */
 export function paramRow(label: string, get: () => Param, id?: string, def?: number, fmt?: (v: number) => string) {
   const s = slider({ label, get: () => get().v, set: (v) => (get().v = v), id, def, fmt, cls: label === 'Hue' ? 'hue' : undefined })
-  const src = select(MOD_SOURCES.map((m) => ({ v: m, l: m === 'none' ? 'mod: off' : `mod: ${m}` })), () => get().mod.src, (v) => {
+  const extra = modExtras.list()
+  const cur = get().mod.src
+  if (cur.startsWith('s') && cur.includes('.') && !extra.some((o) => o.v === cur)) extra.push({ v: cur, l: cur })
+  const opts = [
+    ...MOD_SOURCES.map((m) => ({ v: m as string, l: m === 'none' ? 'mod: off' : `mod: ${m}` })),
+    ...extra.map((o) => ({ v: o.v, l: `mod: ${o.l}` }))
+  ] as { v: Param['mod']['src']; l: string }[]
+  const src = select(opts, () => get().mod.src, (v) => {
     const p = get()
     // picking a source with the amount at zero would do nothing: start at +50
     if (p.mod.src === 'none' && v !== 'none' && Math.abs(p.mod.amt) < 0.02) p.mod.amt = 0.5
@@ -201,7 +212,7 @@ export function paramRow(label: string, get: () => Param, id?: string, def?: num
   onRefresh(row, () => {
     const m = get().mod.src
     row.classList.toggle('modded', m !== 'none')
-    chip.textContent = m === 'none' ? '∿' : `∿ ${m}`
+    chip.textContent = m === 'none' ? '∿' : `∿ ${modLabel(m)}`
     chip.classList.toggle('on', m !== 'none')
   })
   return Object.assign(row, { setLive: s.setLive })

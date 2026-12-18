@@ -591,3 +591,10 @@ body.compact .strip .btns button { min-height: 20px; font-size: 11px; }
 .xf-lvl.a i { background: linear-gradient(0deg, #a9a49a, #e6e1d6); }
 button.auto-go { background: transparent; border-color: var(--line); color: var(--ink, #e9ebf2); }
 #master .rec-row .tog, #master .rec-row button, body.perform #master .rec-row .tog { padding: 3px 8px !important; font-size: 12px !important; min-height: 26px; }
+/* stems */
+.pop-note { font-size: 11px; line-height: 1.35; color: var(--dim, #999); max-width: 520px; margin-bottom: 4px; }
+.stem-row { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.stem-row .stem-name { width: 80px; background: var(--panel2); color: var(--txt); border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; }
+.stem-row .dev { max-width: 170px; }
+.stem-row .stem-meter { background: #08080a; border-radius: 2px; }
+.stem-row .stem-status { font-size: 11px; color: var(--dim, #999); min-width: 60px; }
