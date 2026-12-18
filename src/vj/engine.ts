@@ -32,7 +32,7 @@ function compositeFrag(n: number) {
   let decl = ''
   let body = ''
   for (let i = 0; i < n; i++) {
-    decl += `uniform sampler2D uL${i}; uniform vec4 uT${i}; uniform vec4 uM${i}; uniform vec4 uF${i};\n`
+    decl += `uniform sampler2D uL${i}; uniform vec4 uT${i}; uniform vec4 uM${i}; uniform vec4 uF${i}; uniform vec4 uG${i}; uniform vec4 uC${i}; uniform vec4 uK${i};\n`
     // uT: scale, rot, x, y ; uM: opacity, blend, mirror, invert
     body += `
   if (uM${i}.x > 0.001) {
@@ -55,10 +55,33 @@ function compositeFrag(n: number) {
     float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
     if (uF${i}.x > 0.001) { vec2 g = vec2(mix(240.0, 8.0, uF${i}.x) * uAspect, mix(240.0, 8.0, uF${i}.x)); uv = (floor(uv * g) + 0.5) / g; }
     vec2 ro = vec2(uF${i}.y * 0.025, 0.0);
-    vec3 c = vec3(texture2D(uL${i}, uv + ro).r, texture2D(uL${i}, uv).g, texture2D(uL${i}, uv - ro).b) * inside;
-    if (uM${i}.w > 0.5) c = 1.0 - c;
+    vec3 c;
+    if (uG${i}.z > 0.001) {
+      // soft blur: two rings of 8 taps around the centre
+      vec2 r = vec2(uG${i}.z * 0.012 / uAspect, uG${i}.z * 0.012);
+      c = texture2D(uL${i}, uv).rgb;
+      for (int k = 0; k < 8; k++) {
+        float ang = float(k) * 0.7853982;
+        vec2 d = vec2(cos(ang), sin(ang)) * r;
+        c += texture2D(uL${i}, uv + d + ro).rgb + texture2D(uL${i}, uv + 2.2 * d - ro).rgb;
+      }
+      c /= 17.0;
+    } else c = vec3(texture2D(uL${i}, uv + ro).r, texture2D(uL${i}, uv).g, texture2D(uL${i}, uv - ro).b);
+    c *= inside;
     float a = uM${i}.x;
+    if (uG${i}.w > 0.001) {
+      // chroma key on the source colour: distance in the chroma plane, plus a little luma
+      vec3 kk = uK${i}.rgb;
+      vec2 cc = vec2(dot(c, vec3(-0.169, -0.331, 0.5)), dot(c, vec3(0.5, -0.419, -0.081)));
+      vec2 ck = vec2(dot(kk, vec3(-0.169, -0.331, 0.5)), dot(kk, vec3(0.5, -0.419, -0.081)));
+      float dd = length(cc - ck) + 0.15 * abs(dot(c - kk, vec3(0.299, 0.587, 0.114)));
+      float t = uG${i}.w * 0.45;
+      a *= smoothstep(t, t + 0.08, dd);
+    }
+    if (uM${i}.w > 0.5) c = 1.0 - c;
     if (uF${i}.z > 0.001) a *= smoothstep(uF${i}.z - 0.06, uF${i}.z + 0.06, dot(c, vec3(0.299, 0.587, 0.114)));
+    float con = uG${i}.y < 0.5 ? uG${i}.y * 2.0 : 1.0 + (uG${i}.y - 0.5) * 4.0;
+    c = clamp((c - 0.5) * con + 0.5 + (uG${i}.x - 0.5), 0.0, 1.0) * uC${i}.rgb;
     acc = mix(acc, clamp(blendMode(acc, c, uM${i}.y), 0.0, 1.0), a);
   }`
   }
@@ -293,6 +316,9 @@ export class Engine {
       uniforms[`uT${i}`] = { value: new THREE.Vector4(1, 0, 0, 0) }
       uniforms[`uM${i}`] = { value: new THREE.Vector4(0, 0, 0, 0) }
       uniforms[`uF${i}`] = { value: new THREE.Vector4(0, 0, 0, 0) }
+      uniforms[`uG${i}`] = { value: new THREE.Vector4(0.5, 0.5, 0, 0) }
+      uniforms[`uC${i}`] = { value: new THREE.Vector4(1, 1, 1, 0) }
+      uniforms[`uK${i}`] = { value: new THREE.Vector4(0, 1, 0, 0) }
     }
     this.compMat = this.mat(compositeFrag(LAYER_COUNT), uniforms)
     this.fxMat = this.mat(FX_FRAG, {
@@ -692,6 +718,10 @@ export class Engine {
         cu[`uM${i}`].value.set(active ? l.opacity : 0, l.blend, l.mirror, l.invert)
         const lf = l.lfx ?? [0, 0, 0, 0]
         cu[`uF${i}`].value.set(lf[0], lf[1], lf[2], lf[3])
+        const g = l.img ?? [0.5, 0.5, 0, 0], t = l.tint ?? [1, 1, 1, 0], k = l.ckey ?? [0, 1, 0, 0]
+        cu[`uG${i}`].value.set(g[0], g[1], g[2], g[3])
+        cu[`uC${i}`].value.set(t[0], t[1], t[2], 0)
+        cu[`uK${i}`].value.set(k[0], k[1], k[2], 0)
       })
       this.drawQuad(this.compMat, this.compRT)
       if (this.opts.thumbs) {
