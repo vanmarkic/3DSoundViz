@@ -36,7 +36,7 @@ const link = new Link((m: Msg) => {
     case 'cmd':
       if (m.cmd === 'fullscreen') goFullscreen()
       if (m.cmd === 'close') window.close()
-      if (m.cmd === 'identify') showOverlay('OUTPUT', 1500)
+      if (m.cmd === 'identify') showOverlay(`OUTPUT — ${window.innerWidth}×${window.innerHeight}${document.fullscreenElement ? ' fullscreen' : ''}`, 2000)
       break
   }
 })

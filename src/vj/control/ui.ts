@@ -65,7 +65,7 @@ export function slider(o: SliderOpts) {
   const val = el('span', { class: 'val' })
   const track = el('div', { class: 'track' }, fill, live)
   const root = el('div', { class: `slider ${o.vertical ? 'vertical' : ''} ${o.cls ?? ''}` },
-    el('label', {}, o.label, val), track)
+    el('label', { title: o.label }, o.vertical ? '' : o.label, val), track)
   const fmt = o.fmt ?? ((v: number) => String(Math.round(v * 100)))
   const show = () => {
     const v = o.get()
@@ -133,7 +133,7 @@ export function select<T extends string | number>(options: { v: T; l: string }[]
 /** A modulatable parameter: fader + modulation source + amount. */
 export function paramRow(label: string, get: () => Param, id?: string, def?: number) {
   const s = slider({ label, get: () => get().v, set: (v) => (get().v = v), id, def })
-  const src = select(MOD_SOURCES.map((m) => ({ v: m, l: m === 'none' ? '—' : m })), () => get().mod.src, (v) => (get().mod.src = v), 'mod-src')
+  const src = select(MOD_SOURCES.map((m) => ({ v: m, l: m === 'none' ? 'mod: off' : `mod: ${m}` })), () => get().mod.src, (v) => (get().mod.src = v), 'mod-src')
   const amt = slider({
     label: '', get: () => (get().mod.amt + 1) / 2, set: (v) => (get().mod.amt = v * 2 - 1), def: 0.5,
     fmt: (v) => `${v >= 0.5 ? '+' : ''}${Math.round((v * 2 - 1) * 100)}`, cls: 'amt', id: id ? `${id}.amt` : undefined

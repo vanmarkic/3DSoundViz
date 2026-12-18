@@ -63,6 +63,7 @@ const link = new Link((m) => {
 
 // ---------------------------------------------------------------- layout
 const leftCol = document.getElementById('left')!
+const stateBanner = document.getElementById('state-banner')!
 function layout() {
   const w = leftCol.clientWidth
   const thumbH = w / LAYER_COUNT / (16 / 9)
@@ -115,14 +116,14 @@ async function detectScreens(): Promise<any[]> {
     d.addEventListener?.('screenschange', () => { screens = d.screens; renderScreens() })
     return screens
   } catch (e: any) {
-    toast(`Screen access refused: ${e.message}`)
+    toast('Screen list not allowed. Click the icon left of the address bar → allow “Window management”, then retry. Or: Open output, drag it to the projector, double-click it.')
     return []
   }
 }
 
 // ---------------------------------------------------------------- top bar
 const top = document.getElementById('top')!
-const screenSel = el('select', { class: 'screens' }, el('option', { value: '' }, 'Window'))
+const screenSel = el('select', { class: 'screens', title: 'Where the output opens' }, el('option', { value: '' }, 'New window'))
 function renderScreens() {
   screenSel.innerHTML = ''
   screenSel.append(el('option', { value: '' }, 'New window'))
@@ -226,7 +227,14 @@ top.append(
     button('Open output', () => openOutput(screens[parseInt(screenSel.value)]), undefined, 'primary'),
     screenSel,
     button('Find screens', async () => { await detectScreens(); renderScreens(); if (screens.length) toast(`${screens.length} screen(s) found`) }),
-    button('Fullscreen', () => link.send({ type: 'cmd', cmd: 'fullscreen' })),
+    button('Fullscreen', () => {
+      link.send({ type: 'cmd', cmd: 'fullscreen' })
+      setTimeout(() => {
+        if (!outInfo || performance.now() - outInfoTime > 2500) toast('No output window open yet: click Open output first.')
+        else if (!outInfo.fullscreen) toast('The browser needs one click on the output window itself: double-click it (or press F there) to go fullscreen.')
+      }, 1300)
+    }),
+    button('Identify', () => link.send({ type: 'cmd', cmd: 'identify' })),
     button('Close', () => link.send({ type: 'cmd', cmd: 'close' })),
     select([{ v: 1, l: 'Out 100%' }, { v: 0.75, l: 'Out 75%' }, { v: 0.5, l: 'Out 50%' }], () => show.outScale,
       (v) => { show.outScale = v; link.send({ type: 'scale', scale: v }) }),
@@ -239,7 +247,7 @@ top.append(
     button('½', () => { clock.setBpm(clock.bpm / 2); refreshAll() }),
     button('×2', () => { clock.setBpm(clock.bpm * 2); refreshAll() }),
     button('Sync', () => clock.resync(), 'resync'),
-    toggle('Auto', () => clock.autoBpm, (v) => (clock.autoBpm = v), 'autobpm')),
+    toggle('Auto BPM', () => clock.autoBpm, (v) => (clock.autoBpm = v), 'autobpm')),
   el('div', { class: 'grp' }, midiBtn,
     button('Save show', () => {
       persist()
@@ -357,6 +365,7 @@ function recallClip(i: number, now = false) {
   }
   pendingClip = null
   markPending()
+  toast(`Clip ${CLIP_KEYS[i].toUpperCase()} recalled`)
   const target = clone(c.scene)
   if (show.transition > 0.05) {
     // switch generators now, fade numbers over the transition time
@@ -376,6 +385,10 @@ function recallClip(i: number, now = false) {
 }
 
 // ---------------------------------------------------------------- mixer (6 strips)
+const BLEND_LABEL: Record<string, string> = {
+  normal: 'normal (covers)', add: 'add (brighter)', screen: 'screen (light)', multiply: 'multiply (darker)',
+  difference: 'difference', overlay: 'overlay', lighten: 'lighten', darken: 'darken'
+}
 const mixer = document.getElementById('mixer')!
 function renderMixer() {
   mixer.innerHTML = ''
@@ -386,14 +399,17 @@ function renderMixer() {
     const strip = el('div', { class: 'strip' },
       el('div', { class: 'strip-head' }, el('span', { class: 'num' }, String(i + 1)), name),
       slider({ label: 'Opacity', get: () => l().opacity, set: (v) => (l().opacity = v), id: `L${i + 1}.opacity`, def: 1, vertical: true }),
-      select(BLEND_MODES.map((b) => ({ v: b, l: b })), () => l().blend, (v) => (l().blend = v), 'blend'),
+      select(BLEND_MODES.map((b) => ({ v: b, l: BLEND_LABEL[b] })), () => l().blend, (v) => (l().blend = v), 'blend'),
       el('div', { class: 'btns' },
         toggle('M', () => l().mute, (v) => (l().mute = v), `L${i + 1}.mute`, 'mute'),
         toggle('S', () => l().solo, (v) => (l().solo = v), `L${i + 1}.solo`, 'solo'),
         toggle(l().group, () => l().group === 'B', (v) => (l().group = v ? 'B' : 'A'), `L${i + 1}.group`, 'grp')))
     const grpBtn = strip.querySelector('.grp') as HTMLButtonElement
     onRefresh(grpBtn, () => (grpBtn.textContent = l().group))
-    strip.addEventListener('pointerdown', () => { if (show.selected !== i) { show.selected = i; renderInspector(); highlightSel() } })
+    strip.addEventListener('pointerdown', (e) => {
+      if ((e.target as HTMLElement).closest('button, select')) return
+      if (show.selected !== i) { show.selected = i; renderInspector(); highlightSel() }
+    })
     onRefresh(strip, () => strip.classList.toggle('empty', !l().gen))
     mixer.append(strip)
   })
@@ -464,7 +480,16 @@ function renderLayerTab() {
     const row = el('div', { class: 'lib-row' }, el('span', { class: 'cat' }, cat === 'shader' ? '2D' : cat === '3d' ? '3D' : 'Media'))
     for (const g of GENERATORS.filter((x) => x.cat === cat)) {
       const b = el('button', { class: `gen ${l.gen === g.id ? 'on' : ''}` }, g.name)
-      b.addEventListener('click', () => { setGenerator(L(), g.id); renderInspector(); refreshAll() })
+      b.addEventListener('click', () => {
+        const wasEmpty = !L().gen
+        setGenerator(L(), g.id)
+        // a new layer over visible ones should not hide them
+        const below = show.scene.layers.slice(0, show.selected).some((x) => x.gen && !x.mute && x.opacity > 0)
+        if (wasEmpty && below) {
+          if (g.id === 'text') { L().key = 0.1 } else if (L().blend === 'normal') L().blend = 'screen'
+        }
+        renderInspector(); refreshAll()
+      })
       row.append(b)
     }
     lib.append(row)
@@ -797,14 +822,19 @@ function tick(renderPreview: boolean) {
       r.row.setLive(p.mod.src !== 'none' ? lf.p[r.idx] : null)
     }
     if (uiDirty) { uiDirty = false; refreshAll() }
+    stateBanner.textContent = show.blackout ? 'BLACKOUT — press B to bring visuals back' : show.freeze ? 'FROZEN — press Z to unfreeze' : ''
+    stateBanner.className = show.blackout ? 'on blackout' : show.freeze ? 'on' : ''
     fpsFrames++
     if (now - fpsT > 1000) {
       fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsT))} fps`
       fpsFrames = 0; fpsT = now
       refreshAll() // BPM display etc.
-      const alive = now - outInfoTime < 2500
-      outStatus.textContent = alive && outInfo ? `OUT ${outInfo.w}×${outInfo.h} · ${outInfo.fps} fps${outInfo.fullscreen ? ' · FULL' : ''}` : 'no output'
+      const alive = !!outInfo && outInfoTime > 0 && now - outInfoTime < 2500
+      outStatus.textContent = alive && outInfo
+        ? `● OUTPUT LIVE ${outInfo.w}×${outInfo.h} · ${outInfo.fps} fps · ${outInfo.fullscreen ? 'FULLSCREEN' : 'window (not fullscreen)'}`
+        : '○ no output window'
       outStatus.classList.toggle('live', alive)
+      outStatus.classList.toggle('windowed', alive && !!outInfo && !outInfo.fullscreen)
       outStatus.classList.toggle('slow', alive && !!outInfo && outInfo.fps < 45)
       outStatus.title = alive && outInfo && outInfo.fps < 45 ? 'Output below 45 fps: lower Out %, mute unused layers or lighten 3D layers' : ''
     }
