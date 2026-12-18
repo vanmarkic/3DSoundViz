@@ -25,6 +25,7 @@ input[type=number], input[type=text] { background: #0f0f13; border: 1px solid va
 .brand small { color: var(--acc2); font-weight: 700; }
 .out-status { color: var(--dim); font-size: 11px; padding: 2px 6px; border-radius: 3px; border: 1px solid var(--line); }
 .out-status.live { color: #001b0b; background: var(--ok); border-color: var(--ok); }
+.out-status.live.slow { background: var(--warn); border-color: var(--warn); }
 .fps { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 44px; }
 .bpm { width: 64px; font-variant-numeric: tabular-nums; }
 .led { width: 12px; height: 12px; border-radius: 50%; background: var(--acc); display: inline-block; }

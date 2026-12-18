@@ -6,6 +6,8 @@ import type { Frame } from '../types'
 const canvas = document.getElementById('out') as HTMLCanvasElement
 const overlay = document.getElementById('overlay') as HTMLDivElement
 const engine = new Engine(canvas)
+// GPU reset (driver crash, projector hot-plug): reload; the control room re-sends media on hello.
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); setTimeout(() => location.reload(), 500) })
 engine.warmup()
 
 let scale = 1
@@ -85,7 +87,6 @@ function loop() {
   const now = performance.now()
   if (last) {
     if (overlay.textContent?.startsWith('Waiting')) showOverlay('Double-click or press F for fullscreen', 2500)
-    if (overlay.textContent === 'Control room disconnected' && now - lastRecv < 500) overlay.style.opacity = '0'
     engine.render(last)
     frames++
   }
@@ -94,7 +95,7 @@ function loop() {
     frames = 0
     fpsT = now
     link.send({ type: 'output-info', w: window.innerWidth, h: window.innerHeight, fps, fullscreen: !!document.fullscreenElement, scale })
-    if (last && now - lastRecv > 3000) showOverlay('Control room disconnected')
+    // if the control room goes away, keep the last image on the projector (no overlay on stage)
   }
 }
 loop()
