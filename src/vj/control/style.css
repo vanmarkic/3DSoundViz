@@ -534,3 +534,60 @@ button.tog.auto-go.on { background: linear-gradient(90deg, #ff4f6d, #ff9a3c) !im
 .xy-pad { width: 100%; }
 .pos-row { grid-template-columns: 150px 1fr; }
 .xy-hint { position: absolute; left: 4px; bottom: 2px; font-size: 8px; color: rgba(255,255,255,.35); pointer-events: none; }
+
+/* ---------- round 5: Modul8 comparison (density, arming, deck, recorder, one colour for "active") ---------- */
+/* modulation chip: the mod row only shows when used or opened */
+.param { display: block; }
+.param .mod { display: none; grid-template-columns: 110px 1fr; gap: 6px; align-items: end; margin-top: 3px; }
+.param.modded .mod, .param.mod-open .mod { display: grid; }
+.mod-chip { font-size: 10px; padding: 0 5px; min-height: 0; height: 16px; line-height: 14px; margin-left: auto; margin-right: 6px; border-radius: 8px; background: transparent; border: 1px solid var(--line); color: var(--dim); }
+.mod-chip.on { background: rgba(61,224,255,.15); border-color: var(--acc2); color: var(--acc2); box-shadow: none; }
+.param .slider label { display: flex; align-items: center; }
+.param .slider label .val { margin-left: 0; }
+.row.two > .param, .row.two > .slider { min-width: 0; }
+/* section arming switch */
+.sec h4.fold { display: flex; align-items: center; gap: 8px; }
+.sec h4 .fold-t { flex: 1; }
+.sec-sw { font-size: 10px; padding: 1px 8px; min-height: 0; letter-spacing: .06em; font-weight: 800; }
+.sec.bypassed .sec-body { opacity: .4; }
+.sec.bypassed h4 .fold-t::after { content: ' · bypassed'; color: var(--dim); letter-spacing: 0; text-transform: none; }
+/* media set: the slot the selected layer plays */
+.ms-slot.playing { box-shadow: inset 0 0 0 2px #ff4f6d, 0 0 12px -2px rgba(255,79,109,.7); }
+/* Perform deck */
+#deck { display: none; margin: 0 8px 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: linear-gradient(180deg, rgba(255,255,255,.045), rgba(255,255,255,.02)); }
+body.perform #deck { display: block; }
+.deck-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; }
+.deck-name { font-weight: 800; font-size: 13px; flex: 1; min-width: 120px; }
+.deck-sws { display: flex; flex-wrap: wrap; gap: 4px; }
+.deck-sws button { font-size: 11px; padding: 4px 8px; }
+.deck-knobs { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px 4px; }
+.knob { display: flex; flex-direction: column; align-items: center; gap: 1px; user-select: none; }
+.knob .dial { --v: .5; width: 40px; height: 40px; border-radius: 50%; cursor: ns-resize; touch-action: none; position: relative;
+  background: radial-gradient(circle at 50% 50%, #1b1d24 0 55%, transparent 56%),
+    conic-gradient(from 225deg, #e9ebf2 calc(var(--v) * 270deg), rgba(255,255,255,.1) 0 270deg, transparent 0); }
+.knob .dial::after { content: ''; position: absolute; left: 50%; top: 50%; width: 2px; height: 14px; background: #fff; border-radius: 1px; transform-origin: 50% 0; transform: rotate(calc(135deg + var(--v) * 270deg)); }
+.knob .dial:focus-visible { outline: 1px solid var(--acc2); outline-offset: 2px; }
+.knob .klab { font-size: 10px; color: var(--dim); white-space: nowrap; }
+.knob .kval { font-size: 10px; font-variant-numeric: tabular-nums; }
+.knob.changed .klab { color: #e9ebf2; }
+body.perform .strip .slider.vertical .track { min-height: 90px; }
+/* gesture recorder */
+.rec-row { align-items: center; gap: 4px; }
+.rec-btn { min-width: 32px; }
+button.rec-btn:first-of-type { color: #ff4f6d; }
+.rec-time { font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+/* compact strips */
+body.compact #mixer { gap: 3px; }
+body.compact .strip { padding: 4px 3px; gap: 3px; }
+body.compact .strip .gen-name, body.compact .strip .air { display: none; }
+body.compact .strip .slider.vertical .track, body.compact.perform .strip .slider.vertical .track { min-height: 70px; width: 26px; }
+body.compact .strip .blend { font-size: 10px; padding: 1px 0; }
+body.compact .strip .btns button { min-height: 20px; font-size: 11px; }
+/* one colour = active / on air: everything else is neutral */
+#master .slider:not(.xfader) .fill, #quickfx .slider .fill { background: rgba(255,255,255,.3) !important; }
+#master .slider:not(.xfader) .fill::after, #quickfx .slider .fill::after { box-shadow: none; }
+.strip .grp[data-g=A], .tog.side-a.on { background: #e6e1d6; color: #17140e; }
+.ab.a { color: #e6e1d6; border-color: rgba(230,225,214,.5); }
+.xf-lvl.a i { background: linear-gradient(0deg, #a9a49a, #e6e1d6); }
+button.auto-go { background: transparent; border-color: var(--line); color: var(--ink, #e9ebf2); }
+#master .rec-row .tog, #master .rec-row button, body.perform #master .rec-row .tog { padding: 3px 8px !important; font-size: 12px !important; min-height: 26px; }

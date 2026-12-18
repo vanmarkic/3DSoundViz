@@ -17,7 +17,7 @@ export function makeLayer(gen = '', group: 'A' | 'B' = 'A'): LayerState {
     p: d.map((v) => P(v)), hue: P(Math.random()), sat: 0.85, scale: P(0.5), rot: P(0.5), x: 0.5, y: 0.5, mirror: 0, invert: false,
     lpix: P(0), lrgb: P(0), key: 0, strobe: false, vid: defaultVid(),
     bright: 0.5, contrast: 0.5, tint: [1, 1, 1], blur: 0, ckey: [0, 1, 0], ctol: 0, swap: 0,
-    rx: P(0.5), ry: P(0.5), fov: 0.5, auto: defaultAuto()
+    rx: P(0.5), ry: P(0.5), fov: 0.5, auto: defaultAuto(), off: { img: false, key: false, lfx: false }
   }
 }
 
@@ -93,7 +93,7 @@ export function normalizeScene(raw: any): Scene {
   for (let i = 0; i < LAYER_COUNT; i++) {
     const base = makeLayer('', i < 3 ? 'A' : 'B')
     const r = raw?.layers?.[i]
-    layers.push(r ? { ...base, ...r, p: (r.p?.length === 4 ? r.p : base.p), lpix: r.lpix ?? base.lpix, lrgb: r.lrgb ?? base.lrgb, vid: { ...base.vid, ...(r.vid ?? {}) }, auto: { ...base.auto, ...(r.auto ?? {}) }, rx: r.rx ?? base.rx, ry: r.ry ?? base.ry } : base)
+    layers.push(r ? { ...base, ...r, p: (r.p?.length === 4 ? r.p : base.p), lpix: r.lpix ?? base.lpix, lrgb: r.lrgb ?? base.lrgb, vid: { ...base.vid, ...(r.vid ?? {}) }, auto: { ...base.auto, ...(r.auto ?? {}) }, off: { ...base.off, ...(r.off ?? {}) }, rx: r.rx ?? base.rx, ry: r.ry ?? base.ry } : base)
   }
   return { layers, fx: { ...defaultFx(), ...(raw?.fx ?? {}) } }
 }
@@ -155,8 +155,9 @@ export function buildFrame(
     const au = l.auto?.on ? l.auto : NO_AUTO
     const cyc = clock.beats / Math.max(0.25, au.beats)
     const on = !!l.gen && !l.mute && (!anySolo || l.solo)
+    const imgOn = !l.off?.img, keyOn = !l.off?.key, lfxOn = !l.off?.lfx
     // a cued (solo) layer is shown at full strength whatever the crossfader, like a DJ cue
-    const gw = (anySolo && l.solo ? 1 : l.group === 'A' ? wA : wB) * (l.strobe ? (clock.phase < 0.5 ? 1 : 0) : 1)
+    const gw = (anySolo && l.solo ? 1 : l.group === 'A' ? wA : wB) * (l.strobe && !l.off?.lfx ? (clock.phase < 0.5 ? 1 : 0) : 1)
     return {
       on,
       gen: l.gen,
@@ -178,9 +179,9 @@ export function buildFrame(
       mirror: l.mirror,
       invert: l.invert ? 1 : 0,
       seed: (i + 1) * 0.137,
-      lfx: [resolve(l.lpix, m), resolve(l.lrgb, m), l.key, 0] as [number, number, number, number],
-      img: [l.bright, l.contrast, l.blur, l.ctol] as [number, number, number, number],
-      tint: [l.tint[0], l.tint[1], l.tint[2], 0] as [number, number, number, number],
+      lfx: [lfxOn ? resolve(l.lpix, m) : 0, lfxOn ? resolve(l.lrgb, m) : 0, keyOn ? l.key : 0, 0] as [number, number, number, number],
+      img: [imgOn ? l.bright : 0.5, imgOn ? l.contrast : 0.5, imgOn ? l.blur : 0, keyOn ? l.ctol : 0] as [number, number, number, number],
+      tint: (imgOn ? [l.tint[0], l.tint[1], l.tint[2], 0] : [1, 1, 1, 0]) as [number, number, number, number],
       ckey: [l.ckey[0], l.ckey[1], l.ckey[2], 0] as [number, number, number, number],
       r3: [
         (resolve(l.rx ?? P(0.5), m) - 0.5) * Math.PI * 2 + (au.spin ? 0.9 * au.spin * wave(l, i, 4) : 0),
