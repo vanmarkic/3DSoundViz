@@ -4,7 +4,7 @@ import { ISF_EXAMPLE } from './isf'
 import type { Clock } from './clock'
 import {
   BLEND_MODES, CLIP_COUNT, LAYER_COUNT,
-  type FxState, type Frame, type LayerState, type Mod, type Param, type Scene, type ShowState
+  type FxState, type Frame, type LayerState, type Mod, type Param, type Scene, type ShowState, type VideoPlay
 } from './types'
 
 const P = (v: number, src: Mod['src'] = 'none', amt = 0): Param => ({ v, mod: { src, amt } })
@@ -15,9 +15,11 @@ export function makeLayer(gen = '', group: 'A' | 'B' = 'A'): LayerState {
   return {
     gen, mediaId: '', text: 'VJ', code: DEFAULT_CODE, isf: ISF_EXAMPLE, opacity: gen ? 1 : 0, blend: 'normal', group, mute: false, solo: false, speed: 0.5,
     p: d.map((v) => P(v)), hue: P(Math.random()), sat: 0.85, scale: P(0.5), rot: P(0.5), x: 0.5, y: 0.5, mirror: 0, invert: false,
-    lpix: P(0), lrgb: P(0), key: 0, strobe: false
+    lpix: P(0), lrgb: P(0), key: 0, strobe: false, vid: defaultVid()
   }
 }
+
+export const defaultVid = (): VideoPlay => ({ rate: 0.5, rev: false, mode: 'loop', a: 0, b: 1, bars: 0 })
 
 export function setGenerator(l: LayerState, gen: string) {
   const g = genById(gen)
@@ -87,7 +89,7 @@ export function normalizeScene(raw: any): Scene {
   for (let i = 0; i < LAYER_COUNT; i++) {
     const base = makeLayer('', i < 3 ? 'A' : 'B')
     const r = raw?.layers?.[i]
-    layers.push(r ? { ...base, ...r, p: (r.p?.length === 4 ? r.p : base.p), lpix: r.lpix ?? base.lpix, lrgb: r.lrgb ?? base.lrgb } : base)
+    layers.push(r ? { ...base, ...r, p: (r.p?.length === 4 ? r.p : base.p), lpix: r.lpix ?? base.lpix, lrgb: r.lrgb ?? base.lrgb, vid: { ...base.vid, ...(r.vid ?? {}) } } : base)
   }
   return { layers, fx: { ...defaultFx(), ...(raw?.fx ?? {}) } }
 }
@@ -124,7 +126,8 @@ export function resolve(p: Param, m: ModInputs, wrap = false) {
 
 export function buildFrame(
   show: ShowState, m: ModInputs, clock: Clock, t: number, layerTimes: number[],
-  audio: { level: number; bass: number; mid: number; high: number }, fft: Uint8Array, ignoreSolo = false
+  audio: { level: number; bass: number; mid: number; high: number }, fft: Uint8Array, ignoreSolo = false,
+  vids: { t: number; r: number }[] = []
 ): Frame {
   const { scene } = show
   // solo is a cue for the control-room preview: the output frame ignores it
@@ -157,7 +160,9 @@ export function buildFrame(
       mirror: l.mirror,
       invert: l.invert ? 1 : 0,
       seed: (i + 1) * 0.137,
-      lfx: [resolve(l.lpix, m), resolve(l.lrgb, m), l.key, 0] as [number, number, number, number]
+      lfx: [resolve(l.lpix, m), resolve(l.lrgb, m), l.key, 0] as [number, number, number, number],
+      vt: vids[i]?.t ?? -1,
+      vr: vids[i]?.r ?? 1
     }
   })
   const fx = scene.fx

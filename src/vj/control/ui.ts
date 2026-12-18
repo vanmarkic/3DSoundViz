@@ -68,7 +68,7 @@ export function slider(o: SliderOpts) {
   const val = el('span', { class: 'val' })
   const defMark = o.def !== undefined ? el('div', { class: 'def' }) : null
   const track = el('div', { class: 'track', tabindex: '0', role: 'slider', 'aria-label': o.label || 'amount',
-    title: `${o.label ? o.label + ' — ' : ''}drag (Shift = fine) · click = jump · double-click = reset · ←/→ or wheel = nudge` }, fill, defMark, live)
+    title: `${o.label ? o.label + ' — ' : ''}drag (Shift = fine) · click = jump · double-click = reset · ←/→ or wheel (once clicked) = nudge` }, fill, defMark, live)
   const root = el('div', { class: `slider ${o.vertical ? 'vertical' : ''} ${o.cls ?? ''}` },
     el('label', { title: o.label }, o.vertical ? '' : o.label, val), track)
   const fmt = o.fmt ?? ((v: number) => String(Math.round(v * 100)))
@@ -91,6 +91,7 @@ export function slider(o: SliderOpts) {
   }
   track.addEventListener('pointerdown', (e) => {
     if (learnHook.active || e.button !== 0) return
+    track.focus({ preventScroll: true })
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, v: o.get(), moved: false }
     track.setPointerCapture(e.pointerId)
     if (o.abs) { set(at(e)); drag.moved = true }
@@ -118,7 +119,9 @@ export function slider(o: SliderOpts) {
   track.addEventListener('pointercancel', () => { drag = null })
   track.addEventListener('dblclick', () => { if (o.def !== undefined) { set(o.def); uiHooks.commit() } })
   let wheelT = 0
+  // the wheel only changes a fader that has focus (clicked or tabbed to); otherwise the page scrolls
   track.addEventListener('wheel', (e) => {
+    if (document.activeElement !== track) return
     e.preventDefault()
     set(o.get() - Math.sign(e.deltaY) * (e.shiftKey ? 0.05 : 0.01))
     clearTimeout(wheelT); wheelT = window.setTimeout(() => uiHooks.commit(), 400)
