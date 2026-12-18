@@ -1,6 +1,8 @@
 // Fragment-shader generators. Each one draws a full layer from a handful of uniforms.
 // Common uniforms: uTime (layer time, s), uRes (px), uP (4 params 0..1), uHue, uSat,
-// uAudio (level, bass, mid, high), uBeat (decaying pulse), uFFT (row 0.25 = spectrum, 0.75 = waveform).
+// uAudio (level, bass, mid, high), uBeat (decaying pulse), uFFT (row 0.25 = spectrum, 0.75 = waveform),
+// uStereo (pan 0..1, width, brightness, L/R correlation), uHits (kick, snare, hat pulses, 0),
+// uStage: soundstage, 64 log bands × (energy, pan, width) — read with stage(x), x = 0 low … 1 high.
 
 export const SHADER_HEADER = /* glsl */ `
 uniform float uTime;
@@ -12,6 +14,9 @@ uniform vec4 uAudio;
 uniform float uBeat;
 uniform float uSeed;
 uniform sampler2D uFFT;
+uniform sampler2D uStage;
+uniform vec4 uStereo;
+uniform vec4 uHits;
 varying vec2 vUv;
 
 #define PI 3.14159265
@@ -23,6 +28,7 @@ vec3 hsv(float h, float s, float v) {
 }
 vec3 pal(float t) { return hsv(uHue + t, uSat, 1.0); }
 float fft(float x) { return texture2D(uFFT, vec2(clamp(x, 0.0, 1.0), 0.25)).r; }
+vec3 stage(float x) { return texture2D(uStage, vec2(clamp(x, 0.0, 1.0), 0.5)).rgb; }
 float wave(float x) { return texture2D(uFFT, vec2(clamp(x, 0.0, 1.0), 0.75)).r * 2.0 - 1.0; }
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21) + uSeed); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float hash1(float n) { return fract(sin(n * 12.9898 + uSeed) * 43758.5453); }
@@ -408,6 +414,30 @@ void main() {
   vec2 p = centered() * rot(uP.y * TAU);
   float t = p.x * uP.x + sin(uTime * uP.z * 2.0) * 0.2;
   vec3 c = pal(t) * (1.0 - uP.w + uP.w * uBeat);
+  gl_FragColor = vec4(c, 1.0);
+}`
+  },
+  {
+    id: 'stereo',
+    name: 'Stereo Field',
+    params: ['Focus', 'Gain', 'Glow', 'Mirror'],
+    defaults: [0.5, 0.5, 0.4, 0.0],
+    body: /* glsl */ `
+// Each row is a frequency band (low at the bottom); light sits where the band is heard (left…right)
+// and spreads with its stereo width.
+void main() {
+  vec2 uv = vUv;
+  float y = uP.w > 0.5 ? abs(uv.y - 0.5) * 2.0 : uv.y;
+  vec3 s = stage(y);
+  float e = s.r * (0.4 + uP.y * 2.0);
+  float pan = s.g, w = s.b;
+  float sig = mix(0.18, 0.012, uP.x) + w * 0.3;
+  float d = (uv.x - pan) / sig;
+  float core = exp(-d * d);
+  float glow = uP.z * exp(-abs(d) * 1.5) * 0.4;
+  float hit = uHits.x * smoothstep(0.25, 0.0, y) + uHits.y * smoothstep(0.15, 0.0, abs(y - 0.5)) * 0.7 + uHits.z * smoothstep(0.75, 1.0, y) * 0.6;
+  vec3 c = pal(y * 0.6 + w * 0.3) * (core + glow) * e;
+  c += pal(0.5) * hit * 0.15 * (core + 0.2);
   gl_FragColor = vec4(c, 1.0);
 }`
   }

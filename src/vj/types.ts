@@ -7,7 +7,11 @@ export type BlendMode = 'normal' | 'add' | 'screen' | 'multiply' | 'difference' 
 export const BLEND_MODES: BlendMode[] = ['normal', 'add', 'screen', 'multiply', 'difference', 'overlay', 'lighten', 'darken']
 
 export type ModSource = 'none' | 'level' | 'bass' | 'mid' | 'high' | 'beat' | 'lfo1' | 'lfo2' | 'random'
-export const MOD_SOURCES: ModSource[] = ['none', 'level', 'bass', 'mid', 'high', 'beat', 'lfo1', 'lfo2', 'random']
+  | 'kick' | 'snare' | 'hat' | 'pan' | 'width' | 'bright'
+export const MOD_SOURCES: ModSource[] = ['none', 'level', 'bass', 'mid', 'high', 'kick', 'snare', 'hat', 'pan', 'width', 'bright', 'beat', 'lfo1', 'lfo2', 'random']
+
+/** Sound descriptors beyond level/bass/mid/high (all 0..1; pan 0.5 = centre). */
+export interface StereoIn { kick: number; snare: number; hat: number; pan: number; width: number; bright: number; corr: number }
 
 export interface Mod {
   src: ModSource
@@ -212,6 +216,8 @@ export interface Frame {
   master: number
   blackout: boolean
   freeze: boolean
-  audio: { level: number; bass: number; mid: number; high: number; beat: number }
+  audio: { level: number; bass: number; mid: number; high: number; beat: number } & StereoIn
   fft: Uint8Array
+  /** Soundstage: 64 bands × RGBA (energy, pan, width, 255). */
+  stage: Uint8Array
 }

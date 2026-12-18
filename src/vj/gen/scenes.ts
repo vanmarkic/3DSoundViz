@@ -13,12 +13,16 @@ export function rng(seed: number) {
   }
 }
 
-export interface AudioIn { level: number; bass: number; mid: number; high: number; beat: number }
+export interface AudioIn {
+  level: number; bass: number; mid: number; high: number; beat: number
+  kick?: number; snare?: number; hat?: number; pan?: number; width?: number; bright?: number; corr?: number
+}
 
 export interface Scene3D {
   scene: THREE.Scene
   camera: THREE.PerspectiveCamera
-  update(f: LayerFrame, a: AudioIn, fft: Uint8Array, aspect: number): void
+  /** stage: 64 bands × RGBA (energy, pan, width, 255) */
+  update(f: LayerFrame, a: AudioIn, fft: Uint8Array, aspect: number, stage: Uint8Array): void
   dispose(): void
 }
 
@@ -215,4 +219,70 @@ const torus: Scene3DDef = {
   }
 }
 
-export const SCENE_GENS: Scene3DDef[] = [blocks, particles, terrain, torus]
+const soundstage: Scene3DDef = {
+  id: 'soundstage',
+  name: '3D Soundstage',
+  params: ['Spread', 'Trail', 'Size', 'Orbit'],
+  defaults: [0.5, 0.5, 0.4, 0.3],
+  create() {
+    // A waterfall of the stereo image: each band is a light placed where it is heard
+    // (x = pan, y = pitch), each new frame pushes the previous ones back in depth.
+    const { scene, camera } = base(55)
+    const B = 64, HIST = 40
+    const geo = new THREE.SphereGeometry(1, 10, 8)
+    const mat = new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })
+    const mesh = new THREE.InstancedMesh(geo, mat, B * HIST)
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    mesh.setColorAt(0, new THREE.Color(0, 0, 0)) // allocate instance colours up front
+    mesh.count = 0
+    scene.add(mesh)
+    const hist = Array.from({ length: HIST }, () => new Float32Array(B * 3)) // energy, pan, width
+    let head = 0
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3(), c = new THREE.Color()
+    return {
+      scene, camera,
+      update(f, a, _fft, aspect, stage) {
+        camera.aspect = aspect; camera.updateProjectionMatrix()
+        const t = f.time
+        const orb = f.p[3] * 1.2
+        camera.position.set(Math.sin(t * 0.15) * 6 * orb, 1.2 + Math.sin(t * 0.1) * orb, 9 - orb * 2)
+        camera.lookAt(0, 0, -3)
+        head = (head + 1) % HIST
+        const row = hist[head]
+        for (let b = 0; b < B; b++) {
+          row[b * 3] = (stage[b * 4] ?? 0) / 255
+          row[b * 3 + 1] = (stage[b * 4 + 1] ?? 128) / 255
+          row[b * 3 + 2] = (stage[b * 4 + 2] ?? 0) / 255
+        }
+        const spread = 2 + f.p[0] * 10
+        const len = Math.max(1, Math.round(2 + f.p[1] * (HIST - 2)))
+        const size = 0.04 + f.p[2] * 0.4
+        let n = 0
+        for (let age = 0; age < len; age++) {
+          const r = hist[(head - age + HIST) % HIST]
+          const fade = 1 - age / len
+          for (let b = 0; b < B; b++) {
+            const e = r[b * 3]
+            if (e < 0.04) continue
+            const pan = r[b * 3 + 1] - 0.5, w = r[b * 3 + 2]
+            v.set(pan * spread, (b / (B - 1) - 0.5) * 6, -age * 0.35)
+            const s = size * e * (0.4 + fade) * (1 + (age === 0 ? (a.kick ?? 0) * 0.6 : 0))
+            sc.set(s * (1 + w * 3), s, s)
+            m.compose(v, q, sc)
+            mesh.setMatrixAt(n, m)
+            c.setHSL(((f.hue + b / B * 0.5 + w * 0.2) % 1 + 1) % 1, f.sat, 0.5)
+            c.multiplyScalar(fade * e)
+            mesh.setColorAt(n, c)
+            n++
+          }
+        }
+        mesh.count = n
+        mesh.instanceMatrix.needsUpdate = true
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+      },
+      dispose() { disposeScene(scene) }
+    }
+  }
+}
+
+export const SCENE_GENS: Scene3DDef[] = [blocks, particles, terrain, torus, soundstage]
