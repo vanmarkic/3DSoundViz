@@ -113,19 +113,46 @@ const link = new Link((m) => {
 
 // ---------------------------------------------------------------- layout
 const leftCol = document.getElementById('left')!
+let showPanes = localStorage.getItem('vj3d.panes') !== '0'
+// pane overlays: labels and click targets over the monitor canvas
+const panesBtn = el('button', { class: 'pane-btn', title: 'Show / hide the LAYER PREVIEW and OFF-AIR monitors (bigger PROGRAM when hidden)' }, '⧉')
+panesBtn.addEventListener('click', (e) => { e.stopPropagation(); showPanes = !showPanes; localStorage.setItem('vj3d.panes', showPanes ? '1' : '0'); layout() })
+const progPane = el('div', { class: 'pane prog', title: 'PROGRAM: what the audience sees' }, panesBtn)
+const previewName = el('span', { class: 'pane-sub' })
+const previewPane = el('div', { class: 'pane preview', title: 'PREVIEW: the selected layer on its own, as it looks before mixing. The audience does not see this.' },
+  el('span', { class: 'pane-tag' }, 'LAYER PREVIEW'), previewName)
+const nextName = el('span', { class: 'pane-sub' })
+const nextPane = el('div', { class: 'pane next', title: 'NEXT: the side the audience does not see now. Click to crossfade to it.' },
+  el('span', { class: 'pane-tag' }, 'OFF-AIR SIDE'), nextName)
+nextPane.addEventListener('click', () => fadeTo(offAir() === 'A' ? 0 : 1))
+queueMicrotask(() => {
+  const wrap = document.getElementById('monitor-wrap')!
+  wrap.append(progPane, previewPane, nextPane)
+  progPane.append(document.querySelector('.prog-label')!, document.getElementById('state-banner')!)
+})
 const stateBanner = document.getElementById('state-banner')!
 function layout() {
   // fit the monitor so master + clip bank stay visible under it
   // the monitor gets what is left once the master row and the whole clip bank fit on screen
   const rest = window.innerHeight - top.offsetHeight - master.offsetHeight - clipsEl.offsetHeight - 34
   const availH = Math.max(200, Math.min(window.innerHeight * 0.62, rest))
-  const w = Math.min(leftCol.clientWidth - 16, (availH - 4) / (1 / outAspect + 1 / ((LAYER_COUNT + 1) * 16 / 9)))
-  const thumbH = w / (LAYER_COUNT + 1) / (16 / 9)
-  const h = Math.round(w / outAspect + thumbH + 4)
+  engine.panes = showPanes
+  const progFrac = showPanes ? 2 / 3 : 1
+  const w = Math.floor(Math.min(leftCol.clientWidth - 16, (availH - 4) / (progFrac / outAspect + 1 / (LAYER_COUNT * 16 / 9))))
+  const thumbH = w / LAYER_COUNT / (16 / 9)
+  const h = Math.round(Math.round(w * progFrac) / outAspect + thumbH + 4)
   monitor.style.width = `${w}px`
   ;(monitor.parentElement as HTMLElement).style.width = `${w}px`
   monitor.style.height = `${h}px`
   engine.setSize(w, h, Math.max(0.25, previewScale))
+  // overlays follow the engine's own layout
+  const lay = engine.monitorLayout()
+  const place = (n: HTMLElement, r: { x: number; y: number; w: number; h: number }) =>
+    Object.assign(n.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` })
+  place(progPane, lay.program)
+  place(previewPane, lay.preview)
+  place(nextPane, lay.next)
+  previewPane.style.display = nextPane.style.display = showPanes ? '' : 'none'
   document.documentElement.style.setProperty("--toph", `${top.offsetHeight}px`)
   const labels = document.getElementById('thumb-labels')!
   labels.style.height = `${thumbH}px`
@@ -420,6 +447,7 @@ top.append(
       midiBtn,
       el('div', { class: 'pop-title' }, 'Display'),
       keysToggle,
+      toggle('PREVIEW and NEXT monitors beside PROGRAM', () => showPanes, (v) => { showPanes = v; localStorage.setItem('vj3d.panes', v ? '1' : '0'); layout() }),
       el('div', { class: 'pop-row' }, el('span', { class: 'lbl' }, 'Monitor quality'),
         select([{ v: 1, l: 'HQ' }, { v: 0.75, l: '75%' }, { v: 0.5, l: '50%' }, { v: 0, l: 'off' }], () => previewScale,
           (v) => { previewScale = v; localStorage.setItem('vj3d.preview', String(v)); layout() })),
@@ -671,7 +699,7 @@ function markStrips(f: Frame) {
     st.classList.toggle('offair', !!l.gen && !live)
     const tag = st.querySelector('.air') as HTMLElement
     if (tag) {
-      tag.textContent = !l.gen ? '' : live ? '● live' : 'off'
+      tag.textContent = !l.gen ? '' : live ? '● live' : l.mute ? 'muted' : 'standby'
       tag.title = !l.gen ? '' : live ? 'The audience sees this layer' : l.mute ? 'Muted' : l.opacity < 0.01 ? 'Fader at 0' : `Side ${l.group} is faded out by the crossfader`
     }
   })
@@ -686,7 +714,7 @@ function highlightSel() {
 const nextLabel = el('span', { class: 'next', title: 'NEXT: preview of the side the audience does NOT see now. Move the crossfader (or press A / B) to bring it on screen.' }, 'NEXT')
 const thumbLabels = document.getElementById('thumb-labels')!
 {
-  queueMicrotask(() => thumbLabels.append(nextLabel))
+  // (NEXT now has its own pane)
 }
 for (let i = 0; i < LAYER_COUNT; i++) {
   const s = el('span', {}, String(i + 1))
@@ -1233,7 +1261,9 @@ function tick(renderPreview: boolean) {
     stateBanner.className = show.blackout ? 'on blackout' : show.freeze ? 'on' : cue ? 'on cue' : ''
     progLabel.textContent = cue ? 'CUE (solo)' : 'PROGRAM'
     progLabel.classList.toggle('cue', cue)
-    nextLabel.textContent = `NEXT · ${offAir()}`
+    nextName.textContent = `side ${offAir()} · click = crossfade (${show.transition > 0.05 ? show.transition.toFixed(1) + ' s' : '1 bar'})`
+    previewName.textContent = `layer ${show.selected + 1} · ${genById(L().gen)?.name ?? 'empty'}`
+    engine.previewLayer = show.selected
     xfLevels()
     if (now - lastStripT > 200) { lastStripT = now; markStrips(frame) }
     fpsFrames++
