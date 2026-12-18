@@ -1302,7 +1302,34 @@ function makeThumb(id: string, blob: Blob) {
   }, { once: true })
 }
 /** Put a media from the set into the selected layer (Modul8 style: pick a slot, it lands in the layer). */
+// Safe load (default): media never lands on a layer the audience sees. If the selected layer is on air,
+// the file goes to a layer on the off-air side (an empty one first) and shows in PREVIEW.
+let safeLoad = localStorage.getItem('vj3d.safeload') !== '0'
+const layerLive = (i: number) => (lastFrame?.layers[i]?.opacity ?? 0) > 0.01 && !show.blackout
+function safeTarget(): number {
+  if (!safeLoad || !layerLive(show.selected)) return show.selected
+  const side = offAir()
+  const ls = show.scene.layers
+  const order = [...ls.keys()].filter((i) => !layerLive(i))
+  const pick = order.find((i) => ls[i].group === side && ls[i].gen === 'media')
+    ?? order.find((i) => ls[i].group === side && !ls[i].gen)
+    ?? order.find((i) => !ls[i].gen)
+    ?? order.find((i) => ls[i].group === side)
+  return pick ?? show.selected
+}
 function loadMedia(id: string) {
+  const target = safeTarget()
+  if (target !== show.selected) {
+    const t = show.scene.layers[target]
+    const wasEmpty = !t.gen
+    if (wasEmpty) { t.group = offAir(); t.opacity = 1; t.blend = 'normal' }
+    if (t.gen !== 'media') setGenerator(t, 'media')
+    t.mediaId = id
+    show.selected = target; highlightSel()
+    toast(`Layer ${show.selected + 1} was on air, so “${mediaNames.get(id)}” went to layer ${target + 1} on the off-air side ${t.group}. Check it in PREVIEW, then crossfade.`)
+    renderInspector(); refreshAll(); renderMediaSet()
+    return
+  }
   const l = L()
   const wasEmpty = !l.gen
   if (!wasEmpty) {
@@ -1331,6 +1358,8 @@ const msEl = document.getElementById('mediaset')!
 const msFile = el('input', { type: 'file', accept: 'video/*,image/*', multiple: true, style: { display: 'none' } }) as HTMLInputElement
 let msTarget = 0
 msFile.addEventListener('change', () => { addFiles([...(msFile.files ?? [])], msTarget, false); msFile.value = '' })
+const safeBtn = toggle('off-air', () => safeLoad, (v) => { safeLoad = v; localStorage.setItem('vj3d.safeload', v ? '1' : '0') }, undefined, 'ms-safe')
+safeBtn.title = 'On: a click never replaces what the audience sees. If the selected layer is on air, the media goes to a layer on the off-air side instead. Off: always load into the selected layer.'
 function renderMediaSet() {
   msEl.innerHTML = ''
   const pages = el('div', { class: 'ms-pages' })
@@ -1341,7 +1370,7 @@ function renderMediaSet() {
     pages.append(b)
   }
   msEl.append(el('div', { class: 'ms-head', title: 'Media set: drop videos or images on a slot. Click a slot to load it into the selected layer. Shift + 1…8 loads slot 1…8 of this page.' },
-    el('h4', {}, 'Media set'), el('span', { class: 'hint' }, `click → layer ${show.selected + 1}`), pages), msFile)
+    el('h4', {}, 'Media set'), el('span', { class: 'hint' }, `click → layer ${show.selected + 1}`), safeBtn, pages), msFile)
   const grid = el('div', { class: 'ms-grid' })
   for (let k = 0; k < MS_PAGE; k++) {
     const idx = msPage * MS_PAGE + k

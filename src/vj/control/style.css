@@ -516,3 +516,5 @@ input.keycol { width: 30px; height: 22px; padding: 0; border: 1px solid rgba(255
 .learn-bar b { color: var(--acc2, #3de0ff); letter-spacing: .08em; }
 .learn-bar .done { background: var(--acc2, #3de0ff); color: #00121c; font-weight: 700; border: 0; }
 button.small.midi.on { background: rgba(61,224,255,.2); border-color: var(--acc2); color: #fff; }
+button.tog.ms-safe { font-size: 10px; padding: 1px 6px; margin-left: 6px; opacity: .7; }
+button.tog.ms-safe.on { opacity: 1; }
