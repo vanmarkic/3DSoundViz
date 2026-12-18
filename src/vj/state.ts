@@ -119,6 +119,8 @@ export function lerpInto(cur: any, from: any, to: any, k: number) {
 export interface ModInputs {
   level: number; bass: number; mid: number; high: number; beat: number; lfo1: number; lfo2: number; random: number
   kick: number; snare: number; hat: number; pan: number; width: number; bright: number
+  /** stem descriptors: 's1.level', 's2.hit'… */
+  [stem: string]: number
 }
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v))

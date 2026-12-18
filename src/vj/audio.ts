@@ -68,6 +68,9 @@ export class AudioEngine {
     { f0: 6000, f1: 15000, hist: [] as number[], last: 0, min: 0.04, gap: 0.06 }
   ]
 
+  /** The shared AudioContext (created and resumed on first use). */
+  context() { return this.ensureCtx() }
+
   private async ensureCtx() {
     if (!this.ctx) this.ctx = new AudioContext()
     if (this.ctx.state === 'suspended') await this.ctx.resume()

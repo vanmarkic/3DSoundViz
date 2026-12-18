@@ -7,7 +7,9 @@ export type BlendMode = 'normal' | 'add' | 'screen' | 'multiply' | 'difference' 
 export const BLEND_MODES: BlendMode[] = ['normal', 'add', 'screen', 'multiply', 'difference', 'overlay', 'lighten', 'darken']
 
 export type ModSource = 'none' | 'level' | 'bass' | 'mid' | 'high' | 'beat' | 'lfo1' | 'lfo2' | 'random'
-  | 'kick' | 'snare' | 'hat' | 'pan' | 'width' | 'bright'
+  | 'kick' | 'snare' | 'hat' | 'pan' | 'width' | 'bright' | StemSource
+/** Descriptor of an extra input (stem 1-4), see stems.ts. */
+export type StemSource = `s${1 | 2 | 3 | 4}.${'level' | 'bass' | 'mid' | 'high' | 'hit' | 'pan' | 'width'}`
 export const MOD_SOURCES: ModSource[] = ['none', 'level', 'bass', 'mid', 'high', 'kick', 'snare', 'hat', 'pan', 'width', 'bright', 'beat', 'lfo1', 'lfo2', 'random']
 
 /** Sound descriptors beyond level/bass/mid/high (all 0..1; pan 0.5 = centre). */

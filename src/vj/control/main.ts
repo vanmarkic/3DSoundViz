@@ -4,6 +4,7 @@ import { AudioEngine, type AudioSource } from '../audio'
 import { Clock } from '../clock'
 import { Link, type Msg } from '../sync'
 import { Midi } from '../midi'
+import { Stem, STEM_FEATS, loadStemConfs, saveStemConfs } from '../stems'
 import { putMedia, deleteMedia, allMedia } from '../store'
 import { DEFAULT_CODE, GENERATORS, genById } from '../gen'
 import { parseIsf, isfNorm, isfValue, ISF_EXAMPLE } from '../isf'
@@ -12,7 +13,7 @@ import {
   type ModInputs
 } from '../state'
 import { BLEND_MODES, CLIP_COUNT, LAYER_COUNT, type Frame, type LayerState, type Scene, type ShowState, type AutoAnim } from '../types'
-import { el, slider, knob, toggle, button, select, paramRow, refreshAll, onRefresh, learnHook, uiHooks } from './ui'
+import { el, slider, knob, toggle, button, select, paramRow, refreshAll, onRefresh, learnHook, uiHooks, modExtras } from './ui'
 
 // ---------------------------------------------------------------- state
 let show: ShowState = loadShow() ?? defaultShow()
@@ -321,6 +322,55 @@ async function fillDevices() {
 }
 devSel.addEventListener('change', () => setAudio('mic', devSel.value))
 
+// ---------------------------------------------------------------- stems (extra stereo inputs)
+const stems = loadStemConfs().map((c) => new Stem(c))
+const saveStems = () => saveStemConfs(stems.map((s) => s.conf))
+modExtras.list = () => stems.flatMap((s, i) => (s.conf.on || s.conf.deviceId)
+  ? STEM_FEATS.map((f) => ({ v: `s${i + 1}.${f}`, l: `${s.conf.name} ${f}` })) : [])
+async function startStem(s: Stem) {
+  await s.start(await audio.context())
+  refreshAll()
+}
+const stemMeters: HTMLCanvasElement[] = []
+function stemRow(s: Stem, i: number) {
+  const name = el('input', { class: 'stem-name', value: s.conf.name, maxlength: 16, title: 'Name shown in the modulation menus (e.g. Kick, Bass, Vocals)' }) as HTMLInputElement
+  name.addEventListener('change', () => { s.conf.name = name.value.trim() || `Stem ${i + 1}`; saveStems(); renderInspector() })
+  const dev = el('select', { class: 'dev' }) as HTMLSelectElement
+  const fill = async () => {
+    const devs = await audio.listInputs()
+    dev.innerHTML = ''
+    dev.append(el('option', { value: '' }, '— input —'))
+    devs.forEach((d, k) => dev.append(el('option', { value: d.deviceId }, d.label || `Input ${k + 1}`)))
+    dev.value = s.conf.deviceId
+  }
+  dev.addEventListener('focus', fill)
+  void fill()
+  dev.addEventListener('change', () => {
+    s.conf.deviceId = dev.value; saveStems()
+    if (s.conf.on) void startStem(s)
+    renderInspector()
+  })
+  const on = button('ON', () => {
+    s.conf.on = !s.conf.on; saveStems()
+    if (s.conf.on) void startStem(s); else { s.stop(); refreshAll() }
+    renderInspector()
+  }, undefined, 'small')
+  const status = el('span', { class: 'stem-status' })
+  const cv = el('canvas', { class: 'stem-meter', width: 60, height: 12 }) as HTMLCanvasElement
+  stemMeters[i] = cv
+  onRefresh(on, () => { on.classList.toggle('on', s.conf.on); status.textContent = s.status })
+  return el('div', { class: 'stem-row' }, el('b', {}, `S${i + 1}`), name, dev, on, cv, status)
+}
+const stemsPanel = () => [
+  el('div', { class: 'pop-note' },
+    'Extra stereo inputs, analysed separately (level, bass, mid, high, hit, pan, width). Each one becomes a modulation source: “mod: Kick hit”. ',
+    'Chrome reads 2 channels per input, so give each stem its own stereo device: with Ableton, install several BlackHole 2ch (or Loopback devices), ',
+    'group them in an aggregate device (Audio MIDI Setup) used as Live’s output, and send each track to its pair of channels.'),
+  ...stems.map((s, i) => stemRow(s, i))
+]
+// restore stems that were on (Chrome remembers the microphone permission per site)
+stems.forEach((s) => { if (s.conf.on && s.conf.deviceId) void startStem(s) })
+
 const meters = el('canvas', { class: 'meters', width: 144, height: 24 }) as HTMLCanvasElement
 meters.title = 'Bars: level, bass, mid, high · dots: kick, snare, hat hits · right: stereo field (each band at the place it is heard, low at the bottom). “MONO” = left and right are identical.'
 const bpmVal = el('input', { class: 'bpm', type: 'number', min: 40, max: 220, step: 0.1 }) as HTMLInputElement
@@ -569,7 +619,8 @@ top.append(
       button('Close output window', () => link.send({ type: 'cmd', cmd: 'close' })))),
   el('div', { class: 'grp edit-only' }, el('span', { class: 'lbl' }, 'Audio'), audioSel, devSel, fileInput,
     slider({ label: 'Gain', get: () => audio.gain / 3, set: (v) => (audio.gain = v * 3), def: 1 / 3, fmt: (v) => `${(v * 3).toFixed(1)}×`, cls: 'mini', id: 'audio.gain' }),
-    meters),
+    meters,
+    menu('Stems', 'Extra inputs: analyse up to 4 stereo stems (e.g. Ableton tracks via BlackHole) and use each one as a modulation source', ...stemsPanel())),
   el('div', { class: 'grp' }, el('span', { class: 'lbl' }, 'BPM'), bpmVal, beatLed,
     kbd(button('TAP', () => { clock.tap(performance.now() / 1000); refreshAll() }, 'tap', 'tap'), 'Space'),
     button('½', () => { clock.setBpm(clock.bpm / 2); refreshAll() }, undefined, 'edit-only'),
@@ -1836,6 +1887,8 @@ function tick(renderPreview: boolean) {
   const dt = Math.min(0.1, (now - lastT) / 1000)
   lastT = now
   audio.update(now / 1000)
+  const sr = audio.ctx?.sampleRate ?? 48000
+  for (const s of stems) s.update(now / 1000, sr, audio.gain)
   clock.update(dt)
   show.bpm = clock.bpm
   show.autoBpm = clock.autoBpm
@@ -1875,6 +1928,7 @@ function tick(renderPreview: boolean) {
     beat: clock.pulse, lfo1: clock.lfo(show.lfo[0], 1), lfo2: clock.lfo(show.lfo[1], 2), random: randVal,
     kick: audio.kick, snare: audio.snare, hat: audio.hat, pan: audio.pan, width: audio.width, bright: audio.bright
   }
+  stems.forEach((s, i) => { for (const f of STEM_FEATS) mods[`s${i + 1}.${f}`] = s.v[f] })
   show.scene.layers.forEach((l, i) => (layerTimes[i] += dt * speedRate(l.speed) * speedRate(show.masterSpeed ?? 0.5)))
   const au = {
     level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high,
@@ -1961,6 +2015,15 @@ function updateMeters(m: ModInputs) {
     g.fillRect(px - wd / 2, py - 1, wd, 2)
   }
   g.globalAlpha = 1
+  stems.forEach((s, i) => {
+    const c = stemMeters[i]
+    if (!c || !c.isConnected || !c.offsetParent) return
+    const sg = c.getContext('2d')!
+    sg.clearRect(0, 0, 60, 12)
+    sg.fillStyle = '#ddd'; sg.fillRect(0, 2, s.v.level * 36, 8)
+    sg.fillStyle = '#ff3b3b'; sg.globalAlpha = 0.15 + 0.85 * s.v.hit; sg.fillRect(39, 2, 6, 8); sg.globalAlpha = 1
+    sg.fillStyle = '#36c6ff'; sg.fillRect(48 + s.v.pan * 10 - 1, 1, 2, 10)
+  })
   if (audio.source !== 'none' && !audio.stereo) {
     g.fillStyle = '#ffb300'; g.font = '9px sans-serif'; g.fillText('MONO', x0 + 2, 9)
   }
