@@ -12,7 +12,7 @@ import {
   type ModInputs
 } from '../state'
 import { BLEND_MODES, CLIP_COUNT, LAYER_COUNT, type Frame, type LayerState, type Scene, type ShowState } from '../types'
-import { el, slider, toggle, button, select, paramRow, refreshAll, onRefresh, learnHook } from './ui'
+import { el, slider, toggle, button, select, paramRow, refreshAll, onRefresh, learnHook, uiHooks } from './ui'
 
 // ---------------------------------------------------------------- state
 let show: ShowState = loadShow() ?? defaultShow()
@@ -39,6 +39,53 @@ let transition: { from: Scene; to: Scene; t0: number; dur: number } | null = nul
 
 const L = () => show.scene.layers[show.selected]
 const markDirty = () => (uiDirty = true)
+
+// ---------------------------------------------------------------- undo / redo (scene only: layers + FX)
+const undoStack: string[] = []
+const redoStack: string[] = []
+let lastSnap = ''
+const snap = () => JSON.stringify(show.scene)
+const undoBtns: HTMLButtonElement[] = []
+function refreshUndo() {
+  if (undoBtns[0]) undoBtns[0].disabled = !undoStack.length && snap() === lastSnap
+  if (undoBtns[1]) undoBtns[1].disabled = !redoStack.length
+}
+/** Called when a gesture ends: if the scene changed since the last undo point, record one. */
+function commitUndo() {
+  const s = snap()
+  if (s === lastSnap) return
+  if (lastSnap) { undoStack.push(lastSnap); if (undoStack.length > 150) undoStack.shift() }
+  redoStack.length = 0
+  lastSnap = s
+  refreshUndo()
+}
+function restoreScene(json: string) {
+  show.scene = JSON.parse(json)
+  lastSnap = json
+  transition = null
+  rebuildAll(false)
+  refreshUndo()
+}
+function undo() {
+  commitUndo()
+  const prev = undoStack.pop()
+  if (!prev) { toast('Nothing to undo'); return }
+  redoStack.push(lastSnap)
+  restoreScene(prev)
+  toast(`Undo (${undoStack.length} more)`)
+}
+function redo() {
+  const next = redoStack.pop()
+  if (!next) { toast('Nothing to redo'); return }
+  undoStack.push(lastSnap)
+  restoreScene(next)
+  toast('Redo')
+}
+uiHooks.commit = () => commitUndo()
+// any click or key that changed the scene becomes an undo point
+document.addEventListener('click', () => setTimeout(commitUndo, 0), true)
+document.addEventListener('change', () => setTimeout(commitUndo, 0), true)
+document.addEventListener('keyup', () => setTimeout(commitUndo, 0), true)
 
 audio.onOnset = (t) => clock.onset(t)
 
@@ -67,7 +114,9 @@ const leftCol = document.getElementById('left')!
 const stateBanner = document.getElementById('state-banner')!
 function layout() {
   // fit the monitor so master + clip bank stay visible under it
-  const availH = Math.max(240, window.innerHeight * (document.body.classList.contains('perform') ? 0.5 : 0.55))
+  // the monitor gets what is left once the master row and the whole clip bank fit on screen
+  const rest = window.innerHeight - top.offsetHeight - master.offsetHeight - clipsEl.offsetHeight - 34
+  const availH = Math.max(200, Math.min(window.innerHeight * 0.62, rest))
   const w = Math.min(leftCol.clientWidth - 16, (availH - 4) / (1 / outAspect + 1 / ((LAYER_COUNT + 1) * 16 / 9)))
   const thumbH = w / (LAYER_COUNT + 1) / (16 / 9)
   const h = Math.round(w / outAspect + thumbH + 4)
@@ -177,7 +226,7 @@ async function fillDevices() {
 }
 devSel.addEventListener('change', () => setAudio('mic', devSel.value))
 
-const meters = el('canvas', { class: 'meters', width: 120, height: 28 }) as HTMLCanvasElement
+const meters = el('canvas', { class: 'meters', width: 72, height: 24 }) as HTMLCanvasElement
 const bpmVal = el('input', { class: 'bpm', type: 'number', min: 40, max: 220, step: 0.1 }) as HTMLInputElement
 bpmVal.addEventListener('change', () => { clock.setBpm(parseFloat(bpmVal.value) || 120); clock.autoBpm = false; refreshAll() })
 onRefresh(bpmVal, () => { if (document.activeElement !== bpmVal) bpmVal.value = clock.bpm.toFixed(1) })
@@ -236,67 +285,151 @@ function setPerform(on: boolean) {
 }
 modeBtn.addEventListener('click', () => setPerform(!document.body.classList.contains('perform')))
 
+undoBtns.push(button('↶', undo, undefined, 'undo'), button('↷', redo, undefined, 'undo'))
+undoBtns[0].title = 'Undo the last change to layers or FX (Ctrl/Cmd + Z)'; undoBtns[0].setAttribute('aria-label', 'Undo')
+undoBtns[1].title = 'Redo (Ctrl/Cmd + Shift + Z)'; undoBtns[1].setAttribute('aria-label', 'Redo')
+// two clicks instead of a browser dialog, so a stray click never wipes the show
+let newShowArmed = 0
+const newShowBtn = button('New show', () => {
+  if (performance.now() - newShowArmed > 3000) {
+    newShowArmed = performance.now()
+    newShowBtn.textContent = 'Click again: clears layers, FX and clips'
+    newShowBtn.classList.add('armed')
+    setTimeout(() => { newShowBtn.textContent = 'New show'; newShowBtn.classList.remove('armed') }, 3000)
+    return
+  }
+  newShowArmed = 0
+  newShowBtn.textContent = 'New show'; newShowBtn.classList.remove('armed')
+  show = defaultShow(); rebuildAll(); toast('New show (Ctrl/Cmd + Z brings the layers back)')
+})
+newShowBtn.title = 'Start from the default show: layers, FX and clips are cleared'
+
+// ---------------------------------------------------------------- shortcut badges + pop-up menus
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform)
+const MOD = IS_MAC ? '⌘' : 'Ctrl+'
+/** Show a key badge on a control (toggle with the ⌨ setting) and add it to its tooltip. */
+function kbd<T extends HTMLElement>(node: T, key: string): T {
+  node.dataset.key = key
+  node.title = `${node.title ? node.title + ' ' : ''}(key: ${key})`
+  return node
+}
+function setKeysShown(on: boolean) {
+  document.body.classList.toggle('hide-keys', !on)
+  localStorage.setItem('vj3d.keys', on ? '1' : '0')
+}
+setKeysShown(localStorage.getItem('vj3d.keys') !== '0')
+
+function menu(label: string, title: string, ...items: (Node | null)[]) {
+  const btn = el('button', { class: 'menu-btn', title }, label)
+  const pop = el('div', { class: 'pop' }, ...items)
+  const wrap = el('div', { class: 'menu' }, btn, pop)
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation()
+    document.querySelectorAll('.menu.open').forEach((m) => { if (m !== wrap) m.classList.remove('open') })
+    wrap.classList.toggle('open')
+  })
+  pop.addEventListener('click', (e) => e.stopPropagation())
+  return wrap
+}
+document.addEventListener('click', () => document.querySelectorAll('.menu.open').forEach((m) => m.classList.remove('open')))
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('.menu.open').forEach((m) => m.classList.remove('open')) })
+
+const fullscreenBtn = button('Fullscreen', () => {
+  link.send({ type: 'cmd', cmd: 'fullscreen' })
+  setTimeout(() => {
+    if (!outInfo || performance.now() - outInfoTime > 2500) toast('No output window open yet: click Open output first.')
+    else if (!outInfo.fullscreen) toast('The browser needs one click on the output window itself: double-click it (or press F there) to go fullscreen.')
+  }, 1300)
+})
+// ---------------------------------------------------------------- installable app (PWA)
+let installEvt: any = null
+const installBtn = button('⬇ Install as an app', async () => {
+  if (!installEvt) {
+    toast(IS_MAC && /Safari/.test(navigator.userAgent) && !/Chrome/.test(navigator.userAgent)
+      ? 'Safari: File ▸ Add to Dock to install.' : 'Use the install icon in the address bar (Chrome / Edge) to install.')
+    return
+  }
+  installEvt.prompt()
+  await installEvt.userChoice.catch(() => null)
+  installEvt = null
+})
+installBtn.title = 'Install 3DSoundViz as an app: own window, dock icon, works offline'
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; installBtn.classList.add('ready') })
+window.addEventListener('appinstalled', () => { installBtn.style.display = 'none'; toast('Installed: open 3DSoundViz from your apps') })
+if (matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: window-controls-overlay)').matches) installBtn.style.display = 'none'
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}))
+}
+
+const keysToggle = toggle('Show shortcut keys on buttons', () => !document.body.classList.contains('hide-keys'), (v) => setKeysShown(v))
+onRefresh(devSel, () => { devSel.style.display = audio.source === 'mic' ? '' : 'none' })
+
 top.append(
   el('div', { class: 'brand' }, el('b', {}, '3D'), 'SoundViz', el('small', {}, ' VJ')),
   el('div', { class: 'grp' },
-    button('Open output', () => openOutput(screens[parseInt(screenSel.value)]), undefined, 'primary'),
-    screenSel,
-    button('Find screens', async () => { await detectScreens(); renderScreens(); if (screens.length) toast(`${screens.length} screen(s) found`) }, undefined, 'edit-only'),
-    button('Fullscreen', () => {
-      link.send({ type: 'cmd', cmd: 'fullscreen' })
-      setTimeout(() => {
-        if (!outInfo || performance.now() - outInfoTime > 2500) toast('No output window open yet: click Open output first.')
-        else if (!outInfo.fullscreen) toast('The browser needs one click on the output window itself: double-click it (or press F there) to go fullscreen.')
-      }, 1300)
-    }),
-    button('Identify', () => { link.send({ type: 'cmd', cmd: 'identify' }); toast(outInfo ? 'The output window shows “OUTPUT” for 2 s: look at the projector.' : 'No output window open.') }, undefined, 'edit-only'),
-    button('Close', () => link.send({ type: 'cmd', cmd: 'close' }), undefined, 'edit-only'),
-    select([{ v: 1, l: 'Out 100%' }, { v: 0.75, l: 'Out 75%' }, { v: 0.5, l: 'Out 50%' }], () => show.outScale,
-      (v) => { show.outScale = v; link.send({ type: 'scale', scale: v }) }, 'edit-only'),
-    outStatus),
-  el('div', { class: 'grp' }, el('span', { class: 'lbl' }, 'Audio'), audioSel, devSel, fileInput,
+    kbd(button('Open output', () => openOutput(screens[parseInt(screenSel.value)]), undefined, 'primary'), 'O'),
+    fullscreenBtn,
+    outStatus,
+    menu('⋯', 'More output options',
+      el('div', { class: 'pop-row' }, el('span', { class: 'lbl' }, 'Open on'), screenSel),
+      button('Find screens', async () => { await detectScreens(); renderScreens(); if (screens.length) toast(`${screens.length} screen(s) found`) }),
+      button('Identify (shows “OUTPUT” on the projector)', () => { link.send({ type: 'cmd', cmd: 'identify' }); toast(outInfo ? 'The output window shows “OUTPUT” for 2 s: look at the projector.' : 'No output window open.') }),
+      el('div', { class: 'pop-row' }, el('span', { class: 'lbl' }, 'Output resolution'),
+        select([{ v: 1, l: '100%' }, { v: 0.75, l: '75%' }, { v: 0.5, l: '50%' }], () => show.outScale,
+          (v) => { show.outScale = v; link.send({ type: 'scale', scale: v }) })),
+      button('Close output window', () => link.send({ type: 'cmd', cmd: 'close' })))),
+  el('div', { class: 'grp edit-only' }, el('span', { class: 'lbl' }, 'Audio'), audioSel, devSel, fileInput,
     slider({ label: 'Gain', get: () => audio.gain / 3, set: (v) => (audio.gain = v * 3), def: 1 / 3, fmt: (v) => `${(v * 3).toFixed(1)}×`, cls: 'mini', id: 'audio.gain' }),
     meters),
   el('div', { class: 'grp' }, el('span', { class: 'lbl' }, 'BPM'), bpmVal, beatLed,
-    button('TAP', () => { clock.tap(performance.now() / 1000); refreshAll() }, 'tap', 'tap'),
-    button('½', () => { clock.setBpm(clock.bpm / 2); refreshAll() }),
-    button('×2', () => { clock.setBpm(clock.bpm * 2); refreshAll() }),
-    button('Sync', () => clock.resync(), 'resync'),
-    toggle('Auto BPM', () => clock.autoBpm, (v) => (clock.autoBpm = v), 'autobpm')),
-  el('div', { class: 'grp' }, modeBtn, el('span', { class: 'grp edit-only' }, midiBtn,
-    button('Save show', () => {
-      persist()
-      const blob = new Blob([JSON.stringify(show, null, 1)], { type: 'application/json' })
-      const a = el('a', { href: URL.createObjectURL(blob), download: `vj-show-${new Date().toISOString().slice(0, 10)}.json` })
-      a.click()
-    }),
-    button('Load show', () => showFile.click()), showFile,
-    button('Reset', () => {
-      if (!confirm('Reset the whole show (layers, FX, clips)?')) return
-      show = defaultShow(); rebuildAll()
-    }),
-    ),
-    button('Help', () => document.getElementById('help')!.classList.toggle('open')),
-    fpsEl)
+    kbd(button('TAP', () => { clock.tap(performance.now() / 1000); refreshAll() }, 'tap', 'tap'), 'Space'),
+    button('½', () => { clock.setBpm(clock.bpm / 2); refreshAll() }, undefined, 'edit-only'),
+    button('×2', () => { clock.setBpm(clock.bpm * 2); refreshAll() }, undefined, 'edit-only'),
+    kbd(button('Sync', () => clock.resync(), 'resync'), '↵'),
+    toggle('Auto', () => clock.autoBpm, (v) => (clock.autoBpm = v), 'autobpm')),
+  el('div', { class: 'grp grow' }),
+  el('div', { class: 'grp' },
+    undoBtns[0], undoBtns[1],
+    modeBtn,
+    menu('☰', 'Show, MIDI and settings',
+      el('div', { class: 'pop-title' }, 'Show'),
+      button('Save show to a file', () => {
+        persist()
+        const blob = new Blob([JSON.stringify(show, null, 1)], { type: 'application/json' })
+        const a = el('a', { href: URL.createObjectURL(blob), download: `vj-show-${new Date().toISOString().slice(0, 10)}.json` })
+        a.click()
+      }),
+      button('Load show…', () => showFile.click()), showFile,
+      newShowBtn,
+      installBtn,
+      el('div', { class: 'pop-title' }, 'Controllers'),
+      midiBtn,
+      el('div', { class: 'pop-title' }, 'Display'),
+      keysToggle,
+      el('div', { class: 'pop-row' }, el('span', { class: 'lbl' }, 'Monitor quality'),
+        select([{ v: 1, l: 'HQ' }, { v: 0.75, l: '75%' }, { v: 0.5, l: '50%' }, { v: 0, l: 'off' }], () => previewScale,
+          (v) => { previewScale = v; localStorage.setItem('vj3d.preview', String(v)); layout() })),
+      fpsEl),
+    button('?', () => document.getElementById('help')!.classList.toggle('open'), undefined, 'help-btn'))
 )
+undoBtns.forEach((b) => b.classList.add('icon'))
 
 // ---------------------------------------------------------------- master + clips (left column)
 const master = document.getElementById('master')!
 const xfader = slider({ label: 'Crossfader  A ◀ ▶ B', get: () => show.crossfade, set: (v) => (show.crossfade = v), id: 'crossfade', def: 0.5, fmt: (v) => (v < 0.02 ? 'A' : v > 0.98 ? 'B' : `${Math.round(v * 100)}`), cls: 'xfader' })
 master.append(
   el('div', { class: 'row' },
-    button('A', () => fadeTo(0), 'xf.a', 'ab'),
+    kbd(button('A', () => fadeTo(0), 'xf.a', 'ab'), '←'),
     xfader,
-    button('B', () => fadeTo(1), 'xf.b', 'ab')),
+    kbd(button('B', () => fadeTo(1), 'xf.b', 'ab'), '→')),
   el('div', { class: 'row' },
     slider({ label: 'Master', get: () => show.master, set: (v) => (show.master = v), id: 'master', def: 1 }),
-    slider({ label: 'Global speed (calm ◀ ▶ wild)', get: () => show.masterSpeed ?? 0.5, set: (v) => (show.masterSpeed = v), id: 'speed', def: 0.5, fmt: (v) => `${speedRate(v).toFixed(2)}×` }),
-    toggle('BLACKOUT', () => show.blackout, (v) => (show.blackout = v), 'blackout', 'danger'),
-    toggle('FREEZE', () => show.freeze, (v) => (show.freeze = v), 'freeze'),
-    toggle('STROBE', () => show.scene.fx.strobe, (v) => (show.scene.fx.strobe = v), 'strobe'),
+    slider({ label: 'Speed (all layers)', get: () => show.masterSpeed ?? 0.5, set: (v) => (show.masterSpeed = v), id: 'speed', def: 0.5, fmt: (v) => `${speedRate(v).toFixed(2)}×` }),
+    kbd(toggle('BLACKOUT', () => show.blackout, (v) => (show.blackout = v), 'blackout', 'danger'), 'B'),
+    kbd(toggle('FREEZE', () => show.freeze, (v) => (show.freeze = v), 'freeze'), 'Z'),
+    kbd(toggle('STROBE', () => show.scene.fx.strobe, (v) => (show.scene.fx.strobe = v), 'strobe'), 'X'),
     select([{ v: 0.25, l: 'strobe ¼ beat' }, { v: 0.5, l: 'strobe ½ beat' }, { v: 1, l: 'strobe 1 beat' }, { v: 2, l: 'strobe 2 beats' }], () => show.scene.fx.strobeDiv, (v) => (show.scene.fx.strobeDiv = v)),
-    select([{ v: 1, l: 'Monitor quality HQ' }, { v: 0.75, l: 'Monitor quality 75%' }, { v: 0.5, l: 'Monitor quality 50%' }, { v: 0, l: 'Monitor off' }], () => previewScale,
-      (v) => { previewScale = v; localStorage.setItem('vj3d.preview', String(v)); layout() }))
+    )
 )
 
 const clipsEl = document.getElementById('clips')!
@@ -305,29 +438,33 @@ const autoCountdown = el('span', { class: 'countdown' })
 function renderClips() {
   clipsEl.innerHTML = ''
   clipsEl.append(el('div', { class: 'clips-head' },
-    el('span', {}, 'Clips — empty pad: click to store · full pad: click to recall, shift-click to overwrite, alt-click to clear'),
+    el('span', { class: 'clips-title', title: 'Click an empty pad to store the look · click a full pad to launch it · Shift-click: overwrite · Alt-click: clear · right-click: rename · Shift + key: store' },
+      el('b', {}, 'Clips'), show.clips.some((c) => c.scene) ? ' ⓘ' : ' — click an empty pad to store the current look'),
     el('span', { class: 'trans' }, slider({ label: 'Fade', get: () => show.transition / 8, set: (v) => (show.transition = v * 8), fmt: (v) => `${(v * 8).toFixed(1)}s`, def: 0, cls: 'mini', id: 'transition' }))),
     el('div', { class: 'row auto-row' },
       el('span', { class: 'lbl' }, 'Launch'),
       select([{ v: 0, l: 'now' }, { v: 1, l: 'next beat' }, { v: 4, l: 'next bar' }], () => show.quantize, (v) => (show.quantize = v)),
-      toggle('AUTOPILOT', () => show.autopilot.on, (v) => { show.autopilot.on = v; lastAutoBar = Math.floor(clock.beats / 4) }, 'autopilot', 'auto'),
+      kbd(toggle('AUTOPILOT', () => show.autopilot.on, (v) => { show.autopilot.on = v; lastAutoBar = Math.floor(clock.beats / 4) }, 'autopilot', 'auto'), 'P'),
       autoCountdown,
       el('span', { class: 'lbl' }, 'every'),
       select([2, 4, 8, 16, 32].map((b) => ({ v: b, l: `${b} bars` })), () => show.autopilot.bars, (v) => (show.autopilot.bars = v)),
       select([{ v: 'random', l: 'random looks' }, { v: 'clips', l: 'stored clips' }] as const, () => show.autopilot.mode, (v) => (show.autopilot.mode = v)),
-      button('Random look (N)', () => randomLook(false), 'randomlook')))
+      kbd(button('Random look', () => randomLook(false), 'randomlook'), 'N')))
   const grid = el('div', { class: 'clip-grid' })
   show.clips.forEach((c, i) => {
     const b = el('button', { class: `clip ${c.scene ? 'full' : ''}`, title: c.name },
       c.thumb ? el('img', { src: c.thumb }) : null,
       el('span', { class: 'key' }, CLIP_KEYS[i].toUpperCase()),
-      el('span', { class: 'name' }, c.scene ? c.name : ''))
+      el('span', { class: 'name' }, c.scene ? c.name : ''),
+      c.scene ? el('span', { class: 'edit', title: 'Rename this pad' }, '✎') : null)
     b.dataset.midi = `clip.${i}`
     b.addEventListener('pointerdown', (e) => {
       if (learnHook.active) { e.preventDefault(); learnHook.pick(`clip.${i}`, b); return }
     })
+    b.addEventListener('contextmenu', (e) => { e.preventDefault(); if (c.scene) renameClip(i) })
     b.addEventListener('click', (e) => {
       if (learnHook.active) return
+      if ((e.target as HTMLElement).classList.contains('edit')) { renameClip(i); return }
       if (e.altKey) { show.clips[i] = { name: `Clip ${i + 1}`, scene: null, thumb: null }; renderClips(); return }
       if (e.shiftKey || !c.scene) storeClip(i)
       else recallClip(i)
@@ -336,6 +473,35 @@ function renderClips() {
   })
   clipsEl.append(grid)
   showMidiMapped()
+  requestAnimationFrame(layout)
+}
+
+function renameClip(i: number) {
+  const c = show.clips[i]
+  const inp = el('input', { type: 'text', class: 'rename-in', value: c.name, maxlength: '24' }) as HTMLInputElement
+  const bar = el('div', { class: 'rename-bar' }, el('span', {}, `Name of pad ${CLIP_KEYS[i].toUpperCase()}:`), inp,
+    el('span', { class: 'hint' }, 'Enter = save · Esc = cancel'))
+  const done = (ok: boolean) => {
+    if (!bar.isConnected) return
+    if (ok && inp.value.trim()) c.name = inp.value.trim()
+    persist(); renderClips()
+  }
+  inp.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') done(true); if (ev.key === 'Escape') done(false) })
+  inp.addEventListener('blur', () => done(true))
+  clipsEl.querySelector('.clip-grid')!.before(bar)
+  inp.focus(); inp.select()
+}
+
+/** A readable default name: what the audience sees, e.g. “Tunnel + Spectrum Bars”. */
+function lookName(): string {
+  const f = lastFrame
+  const names = show.scene.layers
+    .map((l, k) => ({ l, a: f?.layers[k]?.opacity ?? l.opacity }))
+    .filter((x) => x.l.gen && !x.l.mute && x.a > 0.05)
+    .sort((a, b) => b.a - a.a)
+    .map((x) => genById(x.l.gen)?.name ?? x.l.gen)
+  if (!names.length) return 'Black'
+  return names[0] + (names.length > 1 ? ` +${names.length - 1}` : '')
 }
 
 function markPending() {
@@ -372,9 +538,9 @@ function grabThumb(): string | null {
 }
 
 function storeClip(i: number) {
-  show.clips[i] = { name: `Clip ${i + 1}`, scene: clone(show.scene), thumb: grabThumb() }
+  show.clips[i] = { name: lookName(), scene: clone(show.scene), thumb: grabThumb() }
   renderClips()
-  toast(`Stored clip ${CLIP_KEYS[i].toUpperCase()}`)
+  toast(`Stored on pad ${CLIP_KEYS[i].toUpperCase()}: “${show.clips[i].name}” (✎ on the pad to rename)`)
   persist()
 }
 
@@ -414,6 +580,9 @@ const BLEND_LABEL: Record<string, string> = {
   normal: 'normal (covers)', add: 'add (brighter)', screen: 'screen (light)', multiply: 'multiply (darker)',
   difference: 'difference', overlay: 'overlay', lighten: 'lighten', darken: 'darken'
 }
+const BLEND_SHORT: Record<string, string> = {
+  normal: 'normal', add: 'add', screen: 'screen', multiply: 'multiply', difference: 'diff', overlay: 'overlay', lighten: 'lighten', darken: 'darken'
+}
 const mixer = document.getElementById('mixer')!
 function renderMixer() {
   mixer.innerHTML = ''
@@ -424,13 +593,15 @@ function renderMixer() {
     const strip = el('div', { class: 'strip' },
       el('div', { class: 'strip-head' }, el('span', { class: 'num' }, String(i + 1)), name),
       slider({ label: 'Opacity', get: () => l().opacity, set: (v) => (l().opacity = v), id: `L${i + 1}.opacity`, def: 1, vertical: true }),
-      select(BLEND_MODES.map((b) => ({ v: b, l: BLEND_LABEL[b] })), () => l().blend, (v) => (l().blend = v), 'blend'),
+      select(BLEND_MODES.map((b) => ({ v: b, l: BLEND_SHORT[b], t: BLEND_LABEL[b] })), () => l().blend, (v) => (l().blend = v), 'blend'),
       el('div', { class: 'btns' },
         toggle('M', () => l().mute, (v) => (l().mute = v), `L${i + 1}.mute`, 'mute'),
         toggle('S', () => l().solo, (v) => (l().solo = v), `L${i + 1}.solo`, 'solo'),
         toggle(l().group, () => l().group === 'B', (v) => (l().group = v ? 'B' : 'A'), `L${i + 1}.group`, 'grp')))
     const grpBtn = strip.querySelector('.grp') as HTMLButtonElement
-    onRefresh(grpBtn, () => (grpBtn.textContent = l().group))
+    onRefresh(grpBtn, () => { grpBtn.textContent = l().group; grpBtn.dataset.g = l().group })
+    grpBtn.title = 'Crossfader side: A or B (click to switch)'
+    ;(strip.querySelector('.blend') as HTMLElement).title = 'How this layer mixes with the layers under it'
     strip.addEventListener('pointerdown', (e) => {
       if ((e.target as HTMLElement).closest('button, select')) return
       if (show.selected !== i) { show.selected = i; renderInspector(); highlightSel() }
@@ -444,7 +615,7 @@ function renderQuickFx() {
   const q = document.getElementById('quickfx')!
   q.innerHTML = ''
   const fx = () => show.scene.fx
-  q.append(el('h4', {}, 'Quick FX (all FX: Master FX tab in Edit mode)'),
+  q.append(el('h4', { title: 'All effects are in the Master FX tab (Edit mode)' }, 'Quick FX'),
     slider({ label: 'Trails', get: () => fx().feedback.v, set: (v) => (fx().feedback.v = v), id: 'fx.feedback', def: 0 }),
     slider({ label: 'Kaleido', get: () => fx().kaleido.v, set: (v) => (fx().kaleido.v = v), id: 'fx.kaleido', def: 0 }),
     slider({ label: 'RGB split', get: () => fx().rgb.v, set: (v) => (fx().rgb.v = v), id: 'fx.rgb', def: 0 }),
@@ -496,8 +667,29 @@ function renderInspector() {
   showMidiMapped()
 }
 
+// collapsible inspector sections, remembered across layers and reloads
+const collapsed = new Set<string>(JSON.parse(localStorage.getItem('vj3d.collapsed') ?? '[]'))
 function section(title: string, ...children: (Node | null)[]) {
-  return el('section', { class: 'sec' }, el('h4', {}, title), ...children)
+  const key = title.replace(/^Layer \d+ — /, '').replace(/^.+ — parameters$/, 'parameters')
+  const h = el('h4', { class: 'fold', title: 'Click to fold / unfold' }, title)
+  const sec = el('section', { class: `sec ${collapsed.has(key) ? 'folded' : ''}` }, h, el('div', { class: 'sec-body' }, ...children))
+  h.addEventListener('click', () => {
+    if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key)
+    sec.classList.toggle('folded', collapsed.has(key))
+    localStorage.setItem('vj3d.collapsed', JSON.stringify([...collapsed]))
+  })
+  return sec
+}
+
+let libOpen = false
+/** Back to the generator's own settings: keeps the content, side, opacity and blend. */
+function resetLook(l: LayerState) {
+  const f = makeLayer(l.gen, l.group)
+  if (l.gen === 'isf') parseIsf(l.isf).mapped.forEach((inp, k) => { f.p[k].v = isfNorm(inp) })
+  Object.assign(l, {
+    p: f.p, speed: f.speed, sat: f.sat, scale: f.scale, rot: f.rot, x: f.x, y: f.y, mirror: f.mirror, invert: f.invert,
+    lpix: f.lpix, lrgb: f.lrgb, key: f.key, strobe: f.strobe, hue: { v: l.hue.v, mod: { src: 'none', amt: 0 } }
+  })
 }
 
 function renderLayerTab() {
@@ -511,6 +703,7 @@ function renderLayerTab() {
     for (const g of GENERATORS.filter((x) => x.cat === cat)) {
       const b = el('button', { class: `gen ${l.gen === g.id ? 'on' : ''}` }, g.name)
       b.addEventListener('click', () => {
+        libOpen = false
         const wasEmpty = !L().gen
         setGenerator(L(), g.id)
         if (g.id === 'isf') parseIsf(L().isf).mapped.forEach((inp, k) => { L().p[k].v = isfNorm(inp) })
@@ -525,14 +718,28 @@ function renderLayerTab() {
     }
     lib.append(row)
   }
-  lib.append(el('div', { class: 'lib-row' }, button('🎲 Random layer', () => {
+  const tools = el('div', { class: 'lib-row' }, button('🎲 Random layer', () => {
     randomizeLayer(L()); if (L().opacity === 0) L().opacity = 1
     renderInspector(); refreshAll()
-  }, `L${i + 1}.random`, 'small'), button('Clear layer', () => {
+  }, `L${i + 1}.random`, 'small'), button('Reset to default', () => {
+    resetLook(L()); renderInspector(); refreshAll(); toast('Layer back to its default settings (Ctrl/Cmd + Z to undo)')
+  }, undefined, 'small'), button('Clear layer', () => {
     const grp = L().group
     show.scene.layers[i] = makeLayer('', grp)
     renderInspector(); refreshAll()
-  }, undefined, 'small')))
+  }, undefined, 'small'))
+  tools.querySelectorAll('button')[1].setAttribute('title', 'Undo a mess: parameters, speed, size, position and layer FX back to default. Keeps the visual, blend and opacity.')
+  const cur = genById(l.gen)
+  const showLib = !l.gen || libOpen
+  const head = el('div', { class: 'lib-cur' },
+    el('span', { class: 'cur-name' }, cur ? cur.name : 'Empty: pick a visual'),
+    cur ? button(showLib ? 'Hide list ▴' : 'Change visual ▾', () => { libOpen = !libOpen; renderInspector() }, undefined, 'small') : null)
+  const mixRow = el('div', { class: 'row mix-row' },
+    el('span', { class: 'lbl' }, 'Blend'),
+    select(BLEND_MODES.map((b) => ({ v: b, l: BLEND_LABEL[b] })), () => L().blend, (v) => (L().blend = v)),
+    el('span', { class: 'lbl' }, 'Side'),
+    toggle('A', () => L().group === 'A', () => (L().group = 'A'), undefined, 'side-a'),
+    toggle('B', () => L().group === 'B', () => (L().group = 'B'), undefined, 'side-b'))
   const onAir = el('span', { class: 'onair' })
   onRefresh(onAir, () => {
     const lf = lastFrame?.layers[i]
@@ -540,7 +747,7 @@ function renderLayerTab() {
     onAir.textContent = live ? '● ON AIR — changes are seen by the audience' : '○ off air'
     onAir.classList.toggle('live', live)
   })
-  inspector.append(section(`Layer ${i + 1} — generator`, onAir, lib))
+  inspector.append(section(`Layer ${i + 1} — visual`, onAir, head, showLib ? lib : null, l.gen ? mixRow : null, tools))
 
   const g = genById(l.gen)
   if (!g) return
@@ -624,14 +831,14 @@ function renderLayerTab() {
   })
   inspector.append(section(`${g.name} — parameters`, params))
 
-  inspector.append(section('Colour & time',
-    paramRow('Hue', () => L().hue, id('hue')),
-    slider({ label: 'Saturation', get: () => L().sat, set: (v) => (L().sat = v), id: id('sat'), def: 0.85 }),
-    slider({ label: 'Speed', get: () => L().speed, set: (v) => (L().speed = v), id: id('speed'), def: 0.5, fmt: (v) => `${speedRate(v).toFixed(2)}×` })))
-
-  inspector.append(section('Transform',
+  inspector.append(section('Speed, size & colour',
+    slider({ label: 'Speed (this layer)', get: () => L().speed, set: (v) => (L().speed = v), id: id('speed'), def: 0.5, fmt: (v) => `${speedRate(v).toFixed(2)}×` }),
     paramRow('Scale', () => L().scale, id('scale'), 0.5),
     paramRow('Rotate', () => L().rot, id('rot'), 0.5),
+    paramRow('Hue', () => L().hue, id('hue')),
+    slider({ label: 'Saturation (this layer)', get: () => L().sat, set: (v) => (L().sat = v), id: id('sat'), def: 0.85 })))
+
+  inspector.append(section('Position & mirror',
     slider({ label: 'Position X', get: () => L().x, set: (v) => (L().x = v), id: id('x'), def: 0.5 }),
     slider({ label: 'Position Y', get: () => L().y, set: (v) => (L().y = v), id: id('y'), def: 0.5 }),
     el('div', { class: 'row' },
@@ -715,7 +922,7 @@ function renderFxTab() {
     paramRow('Hue shift', () => fx().hueShift, 'fx.hue', 0),
     slider({ label: 'Brightness', get: () => fx().bright, set: (v) => (fx().bright = v), id: 'fx.bright', def: 0.5 }),
     slider({ label: 'Contrast', get: () => fx().contrast, set: (v) => (fx().contrast = v), id: 'fx.contrast', def: 0.5 }),
-    slider({ label: 'Saturation', get: () => fx().saturation, set: (v) => (fx().saturation = v), id: 'fx.sat', def: 0.5 }),
+    slider({ label: 'Saturation (whole output)', get: () => fx().saturation, set: (v) => (fx().saturation = v), id: 'fx.sat', def: 0.5 }),
     slider({ label: 'Posterize', get: () => fx().posterize, set: (v) => (fx().posterize = v), id: 'fx.poster', def: 0 }),
     slider({ label: 'Vignette', get: () => fx().vignette, set: (v) => (fx().vignette = v), id: 'fx.vignette', def: 0.3 }),
     toggle('Invert', () => fx().invert, (v) => (fx().invert = v), 'fx.invert')))
@@ -801,6 +1008,13 @@ document.addEventListener('keydown', (e) => {
   const t = e.target as HTMLElement
   if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT') return
   const k = e.key.toLowerCase()
+  if ((e.metaKey || e.ctrlKey) && (k === 'z' || k === 'y')) {
+    e.preventDefault()
+    if (k === 'y' || e.shiftKey) redo(); else undo()
+    return
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return
+  if (t.getAttribute('role') === 'slider' && k.startsWith('arrow')) return
   const ci = CLIP_KEYS.indexOf(k)
   if (ci >= 0 && !e.metaKey && !e.ctrlKey) {
     e.preventDefault()
@@ -906,7 +1120,7 @@ function tick(renderPreview: boolean) {
     }
     if (uiDirty) { uiDirty = false; refreshAll() }
     autoCountdown.textContent = show.autopilot.on ? `next change in ${Math.max(1, show.autopilot.bars - (Math.floor(clock.beats / 4) - lastAutoBar))} bar(s)` : ''
-    stateBanner.textContent = show.blackout ? 'BLACKOUT — click BLACKOUT again (or the B key) to bring visuals back' : show.freeze ? 'FROZEN — press Z to unfreeze' : ''
+    stateBanner.textContent = show.blackout ? 'BLACKOUT — click BLACKOUT again (or the B key) to bring visuals back' : show.freeze ? 'FROZEN — press Z (or FREEZE) to unfreeze' : ''
     stateBanner.className = show.blackout ? 'on blackout' : show.freeze ? 'on' : ''
     fpsFrames++
     if (now - fpsT > 1000) {
@@ -915,8 +1129,9 @@ function tick(renderPreview: boolean) {
       refreshAll() // BPM display etc.
       const alive = !!outInfo && outInfoTime > 0 && now - outInfoTime < 2500
       outStatus.textContent = alive && outInfo
-        ? `● OUTPUT LIVE ${outInfo.w}×${outInfo.h} · ${outInfo.fps} fps · ${outInfo.fullscreen ? 'FULLSCREEN' : 'window (not fullscreen)'}`
+        ? `● OUTPUT LIVE · ${outInfo.fullscreen ? 'FULLSCREEN' : 'window only'}`
         : '○ no output window'
+      outStatus.title = alive && outInfo ? `${outInfo.w}×${outInfo.h} · ${outInfo.fps} fps · ${outInfo.fullscreen ? 'fullscreen' : 'not fullscreen yet: double-click the output window'}` : 'Click Open output to open the window for the projector'
       outStatus.classList.toggle('live', alive)
       outStatus.classList.toggle('windowed', alive && !!outInfo && !outInfo.fullscreen)
       outStatus.classList.toggle('slow', alive && !!outInfo && outInfo.fps < 45)
@@ -962,6 +1177,7 @@ async function boot() {
   registerMidiTargets()
   rebuildAll()
   setPerform(localStorage.getItem('vj3d.perform') === '1')
+  lastSnap = snap(); refreshUndo()
   const stored = await allMedia()
   for (const m of stored) registerMedia(m.id, m.name, m.blob)
   if (stored.length) renderInspector()

@@ -58,42 +58,80 @@ export interface SliderOpts {
   cls?: string
 }
 
-/** A 0..1 fader. Drag horizontally (or vertically), double-click to reset. */
+/** A 0..1 fader. Drag = relative (no jump, Shift = fine), click = jump, double-click = reset,
+ *  wheel and arrow keys nudge (Shift = bigger steps). */
 export function slider(o: SliderOpts) {
   const fill = el('div', { class: 'fill' })
   const live = el('div', { class: 'live' })
   const val = el('span', { class: 'val' })
-  const track = el('div', { class: 'track' }, fill, live)
+  const defMark = o.def !== undefined ? el('div', { class: 'def' }) : null
+  const track = el('div', { class: 'track', tabindex: '0', role: 'slider', 'aria-label': o.label || 'amount',
+    title: `${o.label ? o.label + ' — ' : ''}drag (Shift = fine) · click = jump · double-click = reset · ←/→ or wheel = nudge` }, fill, defMark, live)
   const root = el('div', { class: `slider ${o.vertical ? 'vertical' : ''} ${o.cls ?? ''}` },
     el('label', { title: o.label }, o.vertical ? '' : o.label, val), track)
   const fmt = o.fmt ?? ((v: number) => String(Math.round(v * 100)))
+  const clamp = (v: number) => Math.max(0, Math.min(1, v))
+  const pos = (v: number) => `${v * 100}%`
+  if (defMark) { if (o.vertical) defMark.style.bottom = pos(o.def!); else defMark.style.left = pos(o.def!) }
   const show = () => {
     const v = o.get()
-    if (o.vertical) fill.style.height = `${v * 100}%`
-    else fill.style.width = `${v * 100}%`
+    if (o.vertical) fill.style.height = pos(v)
+    else fill.style.width = pos(v)
     val.textContent = fmt(v)
+    track.setAttribute('aria-valuenow', String(Math.round(v * 100)))
+    root.classList.toggle('changed', o.def !== undefined && Math.abs(v - o.def) > 0.004)
   }
-  let dragging = false
-  const setFrom = (e: PointerEvent) => {
+  const set = (v: number) => { o.set(clamp(v)); show(); uiHooks.changed() }
+  let drag: { id: number; x: number; y: number; v: number; moved: boolean } | null = null
+  const at = (e: PointerEvent) => {
     const r = track.getBoundingClientRect()
-    const v = o.vertical ? 1 - (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width
-    o.set(Math.max(0, Math.min(1, v)))
-    show()
+    return o.vertical ? 1 - (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width
   }
   track.addEventListener('pointerdown', (e) => {
-    if (learnHook.active) return
-    dragging = true
+    if (learnHook.active || e.button !== 0) return
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, v: o.get(), moved: false }
     track.setPointerCapture(e.pointerId)
-    setFrom(e)
+    track.focus({ preventScroll: true })
   })
-  track.addEventListener('pointermove', (e) => { if (dragging) setFrom(e) })
-  track.addEventListener('pointerup', () => { dragging = false })
-  track.addEventListener('dblclick', () => { if (o.def !== undefined) { o.set(o.def); show() } })
+  track.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return
+    const d = o.vertical ? drag.y - e.clientY : e.clientX - drag.x
+    if (!drag.moved && Math.abs(d) < 3) return
+    drag.moved = true
+    const r = track.getBoundingClientRect()
+    const size = o.vertical ? r.height : r.width
+    // relative: the value follows the hand from where it was, never jumps
+    set(drag.v + (d / size) * (e.shiftKey ? 0.1 : 1))
+    if (e.shiftKey) { drag.x = e.clientX; drag.y = e.clientY; drag.v = o.get() }
+  })
+  const end = (e: PointerEvent) => {
+    if (!drag || e.pointerId !== drag.id) return
+    if (!drag.moved) set(at(e))
+    drag = null
+    uiHooks.commit()
+  }
+  track.addEventListener('pointerup', end)
+  track.addEventListener('pointercancel', () => { drag = null })
+  track.addEventListener('dblclick', () => { if (o.def !== undefined) { set(o.def); uiHooks.commit() } })
+  let wheelT = 0
   track.addEventListener('wheel', (e) => {
     e.preventDefault()
-    o.set(Math.max(0, Math.min(1, o.get() - Math.sign(e.deltaY) * 0.02)))
-    show()
+    set(o.get() - Math.sign(e.deltaY) * (e.shiftKey ? 0.05 : 0.01))
+    clearTimeout(wheelT); wheelT = window.setTimeout(() => uiHooks.commit(), 400)
   }, { passive: false })
+  track.addEventListener('keydown', (e) => {
+    const step = e.shiftKey ? 0.1 : 0.01
+    const k = e.key
+    let v: number | null = null
+    if (k === 'ArrowRight' || k === 'ArrowUp') v = o.get() + step
+    else if (k === 'ArrowLeft' || k === 'ArrowDown') v = o.get() - step
+    else if (k === 'Home') v = 0
+    else if (k === 'End') v = 1
+    else if ((k === 'Backspace' || k === 'Delete') && o.def !== undefined) v = o.def
+    if (v === null) return
+    e.preventDefault(); e.stopPropagation()
+    set(v); uiHooks.commit()
+  })
   midiAttach(track, o.id)
   onRefresh(root, show)
   return Object.assign(root, { setLive(v: number | null) {
@@ -104,9 +142,12 @@ export function slider(o: SliderOpts) {
   } })
 }
 
+/** Hooks main sets: changed() on every value change, commit() when a gesture ends (undo point). */
+export const uiHooks = { changed: () => {}, commit: () => {} }
+
 export function toggle(label: string, get: () => boolean, set: (v: boolean) => void, id?: string, cls = '') {
   const b = el('button', { class: `tog ${cls}` }, label)
-  b.addEventListener('click', () => { if (!learnHook.active) { set(!get()); refreshAll() } })
+  b.addEventListener('click', () => { if (!learnHook.active) { set(!get()); refreshAll(); uiHooks.commit() } })
   midiAttach(b, id)
   onRefresh(b, () => b.classList.toggle('on', get()))
   return b
@@ -119,12 +160,12 @@ export function button(label: string, fn: () => void, id?: string, cls = '') {
   return b
 }
 
-export function select<T extends string | number>(options: { v: T; l: string }[], get: () => T, set: (v: T) => void, cls = '') {
+export function select<T extends string | number>(options: { v: T; l: string; t?: string }[], get: () => T, set: (v: T) => void, cls = '') {
   const s = el('select', { class: cls })
-  for (const o of options) s.append(el('option', { value: String(o.v) }, o.l))
+  for (const o of options) s.append(el('option', { value: String(o.v), title: o.t }, o.l))
   s.addEventListener('change', () => {
     const o = options.find((x) => String(x.v) === s.value)
-    if (o) { set(o.v); refreshAll() }
+    if (o) { set(o.v); refreshAll(); uiHooks.commit() }
   })
   onRefresh(s, () => { s.value = String(get()) })
   return s
@@ -132,10 +173,16 @@ export function select<T extends string | number>(options: { v: T; l: string }[]
 
 /** A modulatable parameter: fader + modulation source + amount. */
 export function paramRow(label: string, get: () => Param, id?: string, def?: number, fmt?: (v: number) => string) {
-  const s = slider({ label, get: () => get().v, set: (v) => (get().v = v), id, def, fmt })
-  const src = select(MOD_SOURCES.map((m) => ({ v: m, l: m === 'none' ? 'mod: off' : `mod: ${m}` })), () => get().mod.src, (v) => (get().mod.src = v), 'mod-src')
+  const s = slider({ label, get: () => get().v, set: (v) => (get().v = v), id, def, fmt, cls: label === 'Hue' ? 'hue' : undefined })
+  const src = select(MOD_SOURCES.map((m) => ({ v: m, l: m === 'none' ? 'mod: off' : `mod: ${m}` })), () => get().mod.src, (v) => {
+    const p = get()
+    // picking a source with the amount at zero would do nothing: start at +50
+    if (p.mod.src === 'none' && v !== 'none' && Math.abs(p.mod.amt) < 0.02) p.mod.amt = 0.5
+    p.mod.src = v
+  }, 'mod-src')
+  src.title = 'Modulation: move this fader automatically with the audio (bass, mid, high, level), the beat or an LFO. The blue bar under it is the amount.'
   const amt = slider({
-    label: '', get: () => (get().mod.amt + 1) / 2, set: (v) => (get().mod.amt = v * 2 - 1), def: 0.5,
+    label: 'amount', get: () => (get().mod.amt + 1) / 2, set: (v) => (get().mod.amt = v * 2 - 1), def: 0.5,
     fmt: (v) => `${v >= 0.5 ? '+' : ''}${Math.round((v * 2 - 1) * 100)}`, cls: 'amt', id: id ? `${id}.amt` : undefined
   })
   const row = el('div', { class: 'param' }, s, el('div', { class: 'mod' }, src, amt))
