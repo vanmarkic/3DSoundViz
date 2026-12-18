@@ -31,7 +31,7 @@ function compositeFrag(n: number) {
   let decl = ''
   let body = ''
   for (let i = 0; i < n; i++) {
-    decl += `uniform sampler2D uL${i}; uniform vec4 uT${i}; uniform vec4 uM${i};\n`
+    decl += `uniform sampler2D uL${i}; uniform vec4 uT${i}; uniform vec4 uM${i}; uniform vec4 uF${i};\n`
     // uT: scale, rot, x, y ; uM: opacity, blend, mirror, invert
     body += `
   if (uM${i}.x > 0.001) {
@@ -46,9 +46,13 @@ function compositeFrag(n: number) {
     if (mod(mir, 2.0) > 0.5) uv.x = uv.x > 0.5 ? 1.0 - uv.x : uv.x;
     if (mir > 1.5) uv.y = uv.y > 0.5 ? 1.0 - uv.y : uv.y;
     float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
-    vec3 c = texture2D(uL${i}, uv).rgb * inside;
+    if (uF${i}.x > 0.001) { vec2 g = vec2(mix(240.0, 8.0, uF${i}.x) * uAspect, mix(240.0, 8.0, uF${i}.x)); uv = (floor(uv * g) + 0.5) / g; }
+    vec2 ro = vec2(uF${i}.y * 0.025, 0.0);
+    vec3 c = vec3(texture2D(uL${i}, uv + ro).r, texture2D(uL${i}, uv).g, texture2D(uL${i}, uv - ro).b) * inside;
     if (uM${i}.w > 0.5) c = 1.0 - c;
-    acc = mix(acc, clamp(blendMode(acc, c, uM${i}.y), 0.0, 1.0), uM${i}.x);
+    float a = uM${i}.x;
+    if (uF${i}.z > 0.001) a *= smoothstep(uF${i}.z - 0.06, uF${i}.z + 0.06, dot(c, vec3(0.299, 0.587, 0.114)));
+    acc = mix(acc, clamp(blendMode(acc, c, uM${i}.y), 0.0, 1.0), a);
   }`
   }
   return /* glsl */ `
@@ -257,6 +261,7 @@ export class Engine {
       uniforms[`uL${i}`] = { value: this.layerRT[i].texture }
       uniforms[`uT${i}`] = { value: new THREE.Vector4(1, 0, 0, 0) }
       uniforms[`uM${i}`] = { value: new THREE.Vector4(0, 0, 0, 0) }
+      uniforms[`uF${i}`] = { value: new THREE.Vector4(0, 0, 0, 0) }
     }
     this.compMat = this.mat(compositeFrag(LAYER_COUNT), uniforms)
     this.fxMat = this.mat(FX_FRAG, {
@@ -483,6 +488,8 @@ export class Engine {
         if (active || (this.opts.thumbs && l.on && l.alpha > 0.001)) this.renderLayer(i, l, f)
         cu[`uT${i}`].value.set(l.scale, l.rot, l.x, l.y)
         cu[`uM${i}`].value.set(active ? l.opacity : 0, l.blend, l.mirror, l.invert)
+        const lf = l.lfx ?? [0, 0, 0, 0]
+        cu[`uF${i}`].value.set(lf[0], lf[1], lf[2], lf[3])
       })
       this.drawQuad(this.compMat, this.compRT)
 

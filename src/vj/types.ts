@@ -39,6 +39,11 @@ export interface LayerState {
   y: number
   mirror: 0 | 1 | 2 | 3 // none, h, v, both
   invert: boolean
+  // per-layer effects
+  lpix: Param
+  lrgb: Param
+  key: number // luma key: dark pixels become transparent
+  strobe: boolean // layer flashes on the beat
 }
 
 export interface FxState {
@@ -125,6 +130,7 @@ export interface LayerFrame {
   mirror: number
   invert: number
   seed: number
+  lfx: [number, number, number, number] // pixelate, rgb split, luma key, unused
 }
 
 export interface FxFrame {
