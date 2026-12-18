@@ -1,5 +1,5 @@
 // Show state defaults, persistence helpers, and modulation -> Frame resolution.
-import { genById } from './gen'
+import { DEFAULT_CODE, genById } from './gen'
 import type { Clock } from './clock'
 import {
   BLEND_MODES, CLIP_COUNT, LAYER_COUNT,
@@ -12,7 +12,7 @@ export function makeLayer(gen = '', group: 'A' | 'B' = 'A'): LayerState {
   const g = genById(gen)
   const d = g?.defaults ?? [0.5, 0.5, 0.5, 0.5]
   return {
-    gen, mediaId: '', text: 'VJ', opacity: gen ? 1 : 0, blend: 'normal', group, mute: false, solo: false, speed: 0.5,
+    gen, mediaId: '', text: 'VJ', code: DEFAULT_CODE, opacity: gen ? 1 : 0, blend: 'normal', group, mute: false, solo: false, speed: 0.5,
     p: d.map((v) => P(v)), hue: P(Math.random()), sat: 0.85, scale: P(0.5), rot: P(0.5), x: 0.5, y: 0.5, mirror: 0, invert: false,
     lpix: P(0), lrgb: P(0), key: 0, strobe: false
   }
@@ -138,6 +138,7 @@ export function buildFrame(
       gen: l.gen,
       mediaId: l.mediaId,
       text: l.text,
+      code: l.gen === 'code' ? l.code : '',
       time: layerTimes[i],
       opacity: on ? l.opacity * gw : 0,
       alpha: on ? l.opacity : 0,

@@ -138,3 +138,7 @@ body.learning [data-midi].mapped { outline: 1px solid var(--ok); }
 .tog.auto.on { background: var(--ok); border-color: var(--ok); color: #001b0b; font-weight: 700; }
 .clip.pending { box-shadow: inset 0 0 0 2px var(--warn); animation: blink .25s steps(2) infinite; }
 @keyframes blink { 50% { opacity: .5; } }
+
+.code-in { width: 100%; min-height: 220px; resize: vertical; background: #08080b; color: #cfe; border: 1px solid var(--line); border-radius: 4px; padding: 6px; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; user-select: text; tab-size: 2; }
+.code-err { margin: 0; font: 11px/1.4 ui-monospace, Menlo, monospace; color: var(--ok); white-space: pre-wrap; max-height: 90px; overflow: auto; }
+.code-err.bad { color: #ff6b6b; }
