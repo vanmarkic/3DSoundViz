@@ -179,7 +179,7 @@ const link = new Link((m) => {
 })
 
 // ---------------------------------------------------------------- layout
-const leftCol = document.getElementById('left')!
+const leftCol = document.getElementById('right')!
 let showPanes = localStorage.getItem('vj3d.panes') !== '0'
 // pane overlays: labels and click targets over the monitor canvas
 const panesBtn = el('button', { class: 'pane-btn', title: 'Show / hide the LAYER PREVIEW and OFF-AIR monitors (bigger PROGRAM when hidden)' }, '⧉')
@@ -201,12 +201,15 @@ const stateBanner = document.getElementById('state-banner')!
 function layout() {
   // fit the monitor so master + clip bank stay visible under it
   // the monitor gets what is left once the master row and the whole clip bank fit on screen
-  const msH = document.getElementById('mediaset')?.offsetHeight ?? 0
-  const rest = window.innerHeight - top.offsetHeight - master.offsetHeight - clipsEl.offsetHeight - msH - 42
-  const availH = Math.max(200, Math.min(window.innerHeight * 0.62, rest))
+  // the media set and the clip bank grow into what is left: measure them at their natural height
+  const natural = (n: HTMLElement) => { n.classList.add('measure'); const h = n.offsetHeight; n.classList.remove('measure'); return h }
+  const msH = natural(document.getElementById('mediaset')!)
+  const clipsH = clipsEl.parentElement === leftCol ? natural(clipsEl) : 0
+  const rest = window.innerHeight - top.offsetHeight - master.offsetHeight - clipsH - msH - 26
+  const availH = Math.max(160, Math.min(window.innerHeight * 0.62, rest))
   engine.panes = showPanes
   const progFrac = showPanes ? 2 / 3 : 1
-  const w = Math.floor(Math.min(leftCol.clientWidth - 16, (availH - 4) / (progFrac / outAspect + 1 / (LAYER_COUNT * 16 / 9))))
+  const w = Math.floor(Math.min(leftCol.clientWidth - 8, (availH - 4) / (progFrac / outAspect + 1 / (LAYER_COUNT * 16 / 9))))
   const thumbH = w / LAYER_COUNT / (16 / 9)
   const h = Math.round(Math.round(w * progFrac) / outAspect + thumbH + 4)
   monitor.style.width = `${w}px`
@@ -554,6 +557,10 @@ showFile.addEventListener('change', async () => {
 const modeBtn = el('button', { class: 'mode', title: 'Switch between Edit (everything) and Perform (only what you need live). Key: `' })
 function setPerform(on: boolean) {
   document.body.classList.toggle('perform', on)
+  // Modul8-style fixed zones: in Perform the clip bank takes the centre (where the layer panels are in Edit)
+  const slot = document.getElementById('perf-slot')!, ms = document.getElementById('mediaset')!
+  if (on && clipsEl.parentElement !== slot) slot.append(clipsEl)
+  else if (!on && clipsEl.parentElement !== leftCol) leftCol.insertBefore(clipsEl, ms)
   modeBtn.innerHTML = on ? '<span class="dim">Edit</span> | <b>● Perform</b>' : '<b>✎ Edit</b> | <span class="dim">Perform</span>'
   modeBtn.classList.toggle('on', on)
   localStorage.setItem('vj3d.perform', on ? '1' : '0')
@@ -955,6 +962,20 @@ const BLEND_SHORT: Record<string, string> = {
   normal: 'normal', add: 'add', screen: 'screen', multiply: 'multiply', difference: 'diff', overlay: 'overlay', lighten: 'lighten', darken: 'darken'
 }
 const mixer = document.getElementById('mixer')!
+const rowThumbs: HTMLCanvasElement[] = []
+/** Copy each layer's monitor thumbnail into its row (cheap 2D blits, every few frames). */
+function drawRowThumbs() {
+  const lay = engine.monitorLayout()
+  const k = monitor.width / Math.max(1, monitor.clientWidth)
+  const tw = monitor.clientWidth / LAYER_COUNT
+  rowThumbs.forEach((c, i) => {
+    const g = c.getContext('2d'); if (!g) return
+    const l = show.scene.layers[i]
+    if (!l?.gen) { g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height); return }
+    g.drawImage(monitor, (i * tw + 1) * k, 0, (tw - 2) * k, lay.thumbH * k, 0, 0, c.width, c.height)
+  })
+}
+let thumbN = 0
 function renderMixer() {
   mixer.innerHTML = ''
   show.scene.layers.forEach((_, i) => {
@@ -965,14 +986,22 @@ function renderMixer() {
       name.textContent = m ? m.replace(/\.[a-z0-9]+$/i, '') : genById(l().gen)?.name ?? '— empty —'
       name.title = m ? `Media: ${m}` : ''
     })
-    const strip = el('div', { class: 'strip' },
-      el('div', { class: 'strip-head' }, el('span', { class: 'num' }, String(i + 1)), name, el('div', { class: 'air' })),
-      slider({ label: 'Opacity', get: () => l().opacity, set: (v) => (l().opacity = v), id: `L${i + 1}.opacity`, def: 1, vertical: true }),
-      select(BLEND_MODES.map((b) => ({ v: b, l: BLEND_SHORT[b], t: BLEND_LABEL[b] })), () => l().blend, (v) => (l().blend = v), 'blend'),
-      el('div', { class: 'btns' },
-        toggle('M', () => l().mute, (v) => (l().mute = v), `L${i + 1}.mute`, 'mute'),
-        toggle('S', () => l().solo, (v) => (l().solo = v), `L${i + 1}.solo`, 'solo'),
-        toggle(l().group, () => l().group === 'B', (v) => (l().group = v ? 'B' : 'A'), `L${i + 1}.group`, 'grp')))
+    // one compact row per layer (Modul8 layer list): thumbnail, number, name, state, M / S / side, opacity, blend
+    const thumb = el('canvas', { class: 'lthumb', width: '64', height: '36' })
+    rowThumbs[i] = thumb
+    const strip = el('div', { class: 'strip lrow' },
+      thumb,
+      el('div', { class: 'lrow-main' },
+        el('div', { class: 'lrow-top' }, el('span', { class: 'num' }, String(i + 1)), name,
+          el('div', { class: 'btns' },
+            toggle('M', () => l().mute, (v) => (l().mute = v), `L${i + 1}.mute`, 'mute'),
+            toggle('S', () => l().solo, (v) => (l().solo = v), `L${i + 1}.solo`, 'solo'),
+            toggle(l().group, () => l().group === 'B', (v) => (l().group = v ? 'B' : 'A'), `L${i + 1}.group`, 'grp'))),
+        el('div', { class: 'air' }),
+        el('div', { class: 'lrow-bot' },
+          slider({ label: '', get: () => l().opacity, set: (v) => (l().opacity = v), id: `L${i + 1}.opacity`, def: 1, cls: 'lop' }),
+          select(BLEND_MODES.map((b) => ({ v: b, l: BLEND_SHORT[b], t: BLEND_LABEL[b] })), () => l().blend, (v) => (l().blend = v), 'blend'))))
+    ;(strip.querySelector('.lop .track') as HTMLElement).setAttribute('aria-label', `Layer ${i + 1} opacity`)
     const grpBtn = strip.querySelector('.grp') as HTMLButtonElement
     onRefresh(grpBtn, () => { grpBtn.textContent = l().group; grpBtn.dataset.g = l().group })
     grpBtn.title = 'Crossfader side: A or B (click to switch)'
@@ -1108,8 +1137,8 @@ function renderInspector() {
 }
 
 // collapsible inspector sections, remembered across layers and reloads
-// first visit: only the sections used all the time are open, so the essentials fit without scrolling
-const collapsed = new Set<string>(JSON.parse(localStorage.getItem('vj3d.collapsed.v2') ?? '["Auto animation","Position, 3D & mirror","Keying","Layer FX"]'))
+// first visit: every panel is open, side by side in columns (Modul8 shows all its panels at once)
+const collapsed = new Set<string>(JSON.parse(localStorage.getItem('vj3d.collapsed.v3') ?? '[]'))
 function section(title: string, ...children: (Node | null)[]) {
   const key = title.replace(/^Layer \d+ — /, '').replace(/^.+ — parameters$/, 'parameters')
   const h = el('h4', { class: 'fold', title: 'Click to fold / unfold' }, el('span', { class: 'fold-t' }, title))
@@ -1117,7 +1146,7 @@ function section(title: string, ...children: (Node | null)[]) {
   h.addEventListener('click', () => {
     if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key)
     sec.classList.toggle('folded', collapsed.has(key))
-    localStorage.setItem('vj3d.collapsed.v2', JSON.stringify([...collapsed]))
+    localStorage.setItem('vj3d.collapsed.v3', JSON.stringify([...collapsed]))
   })
   return sec
 }
@@ -1982,7 +2011,7 @@ function tick(renderPreview: boolean) {
   stepDips(dt, cue ? [frame, cueFrame] : [frame])
   lastFrame = frame
   link.send({ type: 'frame', frame })
-  if (renderPreview && previewScale > 0) engine.render(cueFrame)
+  if (renderPreview && previewScale > 0) { engine.render(cueFrame); if (++thumbN % 4 === 0) drawRowThumbs() }
 
   // output videos follow the playhead carried in each frame (vt / vr)
   if (now - lastPersist > 2000) { lastPersist = now; persist() }

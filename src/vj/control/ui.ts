@@ -139,6 +139,7 @@ export function slider(o: SliderOpts) {
     e.preventDefault(); e.stopPropagation()
     set(v); uiHooks.commit()
   })
+  dragNumber(val, o.get, set, o.def, o.vertical)
   midiAttach(track, o.id)
   onRefresh(root, show)
   return Object.assign(root, { setLive(v: number | null) {
@@ -147,6 +148,32 @@ export function slider(o: SliderOpts) {
     if (o.vertical) live.style.bottom = `${v * 100}%`
     else live.style.left = `${v * 100}%`
   } })
+}
+
+/** Modul8-style number field: drag the value left / right (or up / down) to change it, Shift = fine,
+ *  double-click = reset. 200 px of travel = the whole range. */
+function dragNumber(node: HTMLElement, get: () => number, set: (v: number) => void, def?: number, vertical = false) {
+  node.classList.add('drag-num')
+  node.title = 'Drag left / right to change (Shift = fine) · double-click = reset'
+  let d: { id: number; x: number; y: number; v: number } | null = null
+  node.addEventListener('pointerdown', (e) => {
+    if (learnHook.active || e.button !== 0) return
+    e.preventDefault(); e.stopPropagation()
+    d = { id: e.pointerId, x: e.clientX, y: e.clientY, v: get() }
+    node.setPointerCapture(e.pointerId)
+    node.classList.add('dragging')
+  })
+  node.addEventListener('pointermove', (e) => {
+    if (!d || e.pointerId !== d.id) return
+    const px = (e.clientX - d.x) + (d.y - e.clientY) * (vertical ? 1 : 0.5)
+    set(d.v + (px / 200) * (e.shiftKey ? 0.1 : 1))
+    if (e.shiftKey) { d.x = e.clientX; d.y = e.clientY; d.v = get() }
+  })
+  const end = (e: PointerEvent) => { if (d && e.pointerId === d.id) { d = null; node.classList.remove('dragging'); uiHooks.commit() } }
+  node.addEventListener('pointerup', end)
+  node.addEventListener('pointercancel', end)
+  node.addEventListener('click', (e) => e.preventDefault())
+  node.addEventListener('dblclick', (e) => { e.preventDefault(); e.stopPropagation(); if (def !== undefined) { set(def); uiHooks.commit() } })
 }
 
 /** Hooks main sets: changed() on every value change, commit() when a gesture ends (undo point). */
@@ -271,6 +298,7 @@ export function knob(o: SliderOpts & { color?: string }) {
     e.preventDefault(); e.stopPropagation()
     set(v); uiHooks.commit()
   })
+  dragNumber(val, o.get, set, o.def)
   midiAttach(dial, o.id)
   onRefresh(root, show)
   return root
