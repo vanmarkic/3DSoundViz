@@ -509,6 +509,12 @@ function renderLayerTab() {
       el('span', { class: 'lbl' }, 'Mirror'),
       select([{ v: 0, l: 'none' }, { v: 1, l: 'horizontal' }, { v: 2, l: 'vertical' }, { v: 3, l: 'both' }], () => L().mirror, (v) => (L().mirror = v as any)),
       toggle('Invert', () => L().invert, (v) => (L().invert = v), id('invert')))))
+
+  inspector.append(section('Layer FX',
+    slider({ label: 'Luma key (black = transparent)', get: () => L().key, set: (v) => (L().key = v), id: id('key'), def: 0 }),
+    paramRow('Pixelate', () => L().lpix, id('pix'), 0),
+    paramRow('RGB split', () => L().lrgb, id('rgb'), 0),
+    el('div', { class: 'row' }, toggle('Beat strobe', () => L().strobe, (v) => (L().strobe = v), id('strobe')))))
 }
 
 function mediaPool() {
@@ -619,6 +625,10 @@ function registerMidiTargets() {
     num(`${n}.hue`, () => l().hue)
     num(`${n}.scale`, () => l().scale)
     num(`${n}.rot`, () => l().rot)
+    midi.register(`${n}.key`, { set: (v) => { l().key = v; markDirty() } })
+    num(`${n}.pix`, () => l().lpix)
+    num(`${n}.rgb`, () => l().lrgb)
+    midi.register(`${n}.strobe`, { trigger: () => { l().strobe = !l().strobe; markDirty() } })
     midi.register(`${n}.speed`, { set: (v) => { l().speed = v; markDirty() } })
     midi.register(`${n}.mute`, { trigger: () => { l().mute = !l().mute; markDirty() }, set: (v) => { l().mute = v > 0.5; markDirty() } })
     midi.register(`${n}.solo`, { trigger: () => { l().solo = !l().solo; markDirty() } })

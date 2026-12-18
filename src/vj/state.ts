@@ -13,7 +13,8 @@ export function makeLayer(gen = '', group: 'A' | 'B' = 'A'): LayerState {
   const d = g?.defaults ?? [0.5, 0.5, 0.5, 0.5]
   return {
     gen, mediaId: '', text: 'VJ', opacity: gen ? 1 : 0, blend: 'normal', group, mute: false, solo: false, speed: 0.5,
-    p: d.map((v) => P(v)), hue: P(Math.random()), sat: 0.85, scale: P(0.5), rot: P(0.5), x: 0.5, y: 0.5, mirror: 0, invert: false
+    p: d.map((v) => P(v)), hue: P(Math.random()), sat: 0.85, scale: P(0.5), rot: P(0.5), x: 0.5, y: 0.5, mirror: 0, invert: false,
+    lpix: P(0), lrgb: P(0), key: 0, strobe: false
   }
 }
 
@@ -85,7 +86,7 @@ export function normalizeScene(raw: any): Scene {
   for (let i = 0; i < LAYER_COUNT; i++) {
     const base = makeLayer('', i < 3 ? 'A' : 'B')
     const r = raw?.layers?.[i]
-    layers.push(r ? { ...base, ...r, p: (r.p?.length === 4 ? r.p : base.p) } : base)
+    layers.push(r ? { ...base, ...r, p: (r.p?.length === 4 ? r.p : base.p), lpix: r.lpix ?? base.lpix, lrgb: r.lrgb ?? base.lrgb } : base)
   }
   return { layers, fx: { ...defaultFx(), ...(raw?.fx ?? {}) } }
 }
@@ -131,7 +132,7 @@ export function buildFrame(
   const wB = Math.min(1, 2 * xf)
   const layers = scene.layers.map((l, i) => {
     const on = !!l.gen && !l.mute && (!anySolo || l.solo)
-    const gw = l.group === 'A' ? wA : wB
+    const gw = (l.group === 'A' ? wA : wB) * (l.strobe ? (clock.phase < 0.5 ? 1 : 0) : 1)
     return {
       on,
       gen: l.gen,
@@ -151,7 +152,8 @@ export function buildFrame(
       y: (l.y - 0.5) * 2,
       mirror: l.mirror,
       invert: l.invert ? 1 : 0,
-      seed: (i + 1) * 0.137
+      seed: (i + 1) * 0.137,
+      lfx: [resolve(l.lpix, m), resolve(l.lrgb, m), l.key, 0] as [number, number, number, number]
     }
   })
   const fx = scene.fx
@@ -202,6 +204,10 @@ export function randomizeLayer(l: LayerState, pool: string[] = [...BACKGROUNDS, 
   l.invert = false
   l.mute = false
   l.solo = false
+  l.lpix = P(0)
+  l.lrgb = P(0)
+  l.key = 0
+  l.strobe = false
 }
 
 /** Build a fresh look on the layers of one group, leaving media/text/webcam layers untouched. */
