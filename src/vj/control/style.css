@@ -152,3 +152,15 @@ body.learning [data-midi].mapped { outline: 1px solid var(--ok); }
 .slider.vertical label { justify-content: center; }
 
 .link { color: var(--acc2); font-size: 11px; }
+
+/* ---------- perform mode ---------- */
+button.mode { font-weight: 700; }
+button.mode.on { background: var(--ok); border-color: var(--ok); color: #001b0b; }
+body.perform .edit-only, body.perform #inspector, body.perform .strip .blend, body.perform .strip .grp,
+body.perform .clips-head .trans, body.perform #top .screens { display: none !important; }
+body.perform main { grid-template-columns: minmax(420px, 58%) 1fr; }
+body.perform #master .tog, body.perform #master .ab { padding: 12px 18px; font-size: 14px; }
+body.perform .clip-grid { gap: 6px; }
+body.perform .clip .key { font-size: 13px; }
+body.perform .slider.vertical .track { height: 240px; width: 40px; }
+body.perform #quickfx .slider .track { height: 26px; }
