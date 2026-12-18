@@ -454,3 +454,26 @@ button.chip { border-radius: 999px; font-size: 10.5px; }
 .pane-btn { position: absolute; right: 5px; top: 4px; padding: 1px 6px; font-size: 12px; background: rgba(0,0,0,.55); border-color: rgba(255,255,255,.15); opacity: .6; }
 .pane-btn:hover { opacity: 1; }
 .strip .air { text-transform: none; }
+/* ---------- media set ---------- */
+#mediaset { flex: 0 0 auto; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: linear-gradient(180deg, rgba(255,255,255,.045), rgba(255,255,255,.02)); }
+.ms-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.ms-head h4 { margin: 0; font-size: 10.5px; text-transform: uppercase; letter-spacing: .12em; color: #c7c7d6; }
+.ms-head .hint { font-size: 10.5px; flex: 1; }
+.ms-pages { display: flex; gap: 2px; }
+.ms-page { padding: 1px 6px; font-size: 10px; background: transparent; color: var(--dim); }
+.ms-page.used { color: var(--txt); }
+.ms-page.on { background: rgba(255,255,255,.12); color: #fff; box-shadow: none; }
+.ms-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+.ms-slot { position: relative; aspect-ratio: 16/9; border-radius: 6px; border: 1px dashed rgba(255,255,255,.14); background: rgba(0,0,0,.3); overflow: hidden; cursor: pointer; }
+.ms-slot.full { border-style: solid; border-color: rgba(255,255,255,.18); }
+.ms-slot.used { box-shadow: inset 0 0 0 2px var(--acc2); }
+.ms-slot.over { border-color: var(--acc2); background: rgba(61,224,255,.12); }
+.ms-slot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ms-num { position: absolute; left: 3px; top: 1px; font-size: 9px; font-weight: 800; color: #fff; text-shadow: 0 0 3px #000; opacity: .7; }
+.ms-slot:not(.full) .ms-num { left: 50%; top: 50%; transform: translate(-50%, -50%); opacity: .3; font-size: 11px; }
+.ms-use { position: absolute; right: 3px; top: 1px; font-size: 9px; font-weight: 800; color: #00121c; background: var(--acc2); border-radius: 3px; padding: 0 3px; }
+.ms-name { position: absolute; left: 0; right: 0; bottom: 0; font-size: 9px; padding: 1px 3px; background: rgba(0,0,0,.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ms-del { position: absolute; right: 2px; bottom: 12px; padding: 0 4px; font-size: 9px; background: rgba(0,0,0,.7); opacity: 0; }
+.ms-slot:hover .ms-del, .ms-del.armed { opacity: 1; }
+.ms-del.armed { background: #e11; color: #fff; }
+@media (max-height: 860px) { .ms-grid { grid-template-columns: repeat(8, 1fr); } #quickfx .slider .track { height: 12px; } }

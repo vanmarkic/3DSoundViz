@@ -134,7 +134,8 @@ const stateBanner = document.getElementById('state-banner')!
 function layout() {
   // fit the monitor so master + clip bank stay visible under it
   // the monitor gets what is left once the master row and the whole clip bank fit on screen
-  const rest = window.innerHeight - top.offsetHeight - master.offsetHeight - clipsEl.offsetHeight - 34
+  const msH = document.getElementById('mediaset')?.offsetHeight ?? 0
+  const rest = window.innerHeight - top.offsetHeight - master.offsetHeight - clipsEl.offsetHeight - msH - 42
   const availH = Math.max(200, Math.min(window.innerHeight * 0.62, rest))
   engine.panes = showPanes
   const progFrac = showPanes ? 2 / 3 : 1
@@ -706,6 +707,7 @@ function markStrips(f: Frame) {
 }
 
 function highlightSel() {
+  const h = msEl.querySelector('.ms-head .hint'); if (h) h.textContent = `click → layer ${show.selected + 1}`
   mixer.querySelectorAll('.strip').forEach((s, i) => s.classList.toggle('sel', i === show.selected))
   document.querySelectorAll('#thumb-labels span').forEach((s, i) => s.classList.toggle('sel', i === show.selected))
 }
@@ -905,7 +907,15 @@ function renderLayerTab() {
     inp.addEventListener('input', () => (L().text = inp.value))
     inspector.append(section('Text', inp))
   }
-  if (g.id === 'media') inspector.append(section('Media pool', mediaPool()))
+  if (g.id === 'media') {
+    const cur = l.mediaId ? mediaNames.get(l.mediaId) : ''
+    const drop = el('div', { class: 'drop' }, cur ? `Playing: ${cur}` : 'No file in this layer yet.', el('br'),
+      el('span', { class: 'hint' }, 'Click a slot in the Media set (middle column) to change it, or drop a file here.'))
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over') })
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'))
+    drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles([...(e.dataTransfer?.files ?? [])]) })
+    inspector.append(section('Media', drop))
+  }
 
   const params = el('div', { class: 'params' })
   let names: string[] = g.params
@@ -985,15 +995,20 @@ function mediaPool() {
   return box
 }
 
-async function addFiles(files: File[]) {
+async function addFiles(files: File[], slot?: number, toLayer = true) {
+  let last = ''
   for (const f of files) {
     if (!/^(video|image)\//.test(f.type)) { toast(`Skipped ${f.name}: not a video or image`); continue }
     const id = `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
     registerMedia(id, f.name, f)
-    L().mediaId = id
+    placeInMediaSet(id, slot)
+    if (slot !== undefined) slot++
+    last = id
     try { await putMedia({ id, name: f.name, blob: f }) } catch { toast('Could not store media for next session (storage full?)') }
   }
-  renderInspector()
+  if (last && toLayer) loadMedia(last)
+  else renderInspector()
+  renderMediaSet()
 }
 
 function registerMedia(id: string, name: string, blob: Blob) {
@@ -1001,6 +1016,112 @@ function registerMedia(id: string, name: string, blob: Blob) {
   mediaBlobs.set(id, blob)
   engine.addMedia(id, blob)
   link.send({ type: 'media-add', id, blob })
+  makeThumb(id, blob)
+}
+
+// ---------------------------------------------------------------- media set (global bank, 8 pages × 16 slots)
+const MS_PAGE = 16, MS_PAGES = 8
+let mediaSet: (string | null)[] = (() => {
+  try { const a = JSON.parse(localStorage.getItem('vj3d.mediaset') ?? '[]'); if (Array.isArray(a)) return a } catch { /* ignore */ }
+  return []
+})()
+while (mediaSet.length < MS_PAGE * MS_PAGES) mediaSet.push(null)
+let msPage = 0
+const mediaThumbs = new Map<string, string>()
+const saveMediaSet = () => localStorage.setItem('vj3d.mediaset', JSON.stringify(mediaSet))
+function placeInMediaSet(id: string, slot?: number) {
+  if (mediaSet.includes(id)) return
+  let i = slot !== undefined && slot < mediaSet.length && !mediaSet[slot] ? slot : -1
+  if (i < 0) { i = mediaSet.findIndex((x, k) => !x && k >= msPage * MS_PAGE); if (i < 0) i = mediaSet.findIndex((x) => !x) }
+  if (i < 0) { toast('Media set is full (128 slots)'); return }
+  mediaSet[i] = id
+  saveMediaSet()
+}
+function makeThumb(id: string, blob: Blob) {
+  const url = URL.createObjectURL(blob)
+  if (!blob.type.startsWith('video')) { mediaThumbs.set(id, url); renderMediaSet(); return }
+  const v = document.createElement('video')
+  v.muted = true; v.src = url; v.preload = 'auto'
+  v.addEventListener('loadeddata', () => { v.currentTime = Math.min(1, (v.duration || 2) / 3) }, { once: true })
+  v.addEventListener('seeked', () => {
+    const c = document.createElement('canvas'); c.width = 160; c.height = 90
+    c.getContext('2d')!.drawImage(v, 0, 0, 160, 90)
+    mediaThumbs.set(id, c.toDataURL('image/jpeg', 0.7))
+    URL.revokeObjectURL(url)
+    renderMediaSet()
+  }, { once: true })
+}
+/** Put a media from the set into the selected layer (Modul8 style: pick a slot, it lands in the layer). */
+function loadMedia(id: string) {
+  const l = L()
+  const wasEmpty = !l.gen
+  if (l.gen !== 'media') { setGenerator(l, 'media'); if (wasEmpty) l.blend = 'normal' }
+  l.mediaId = id
+  if (wasEmpty) {
+    const sideLive = (l.group === 'A' ? show.crossfade : 1 - show.crossfade) < 0.5
+    if (sideLive && !show.blackout) { l.opacity = 0; toast(`“${mediaNames.get(id)}” is ready in layer ${show.selected + 1} at 0: raise its fader to show it.`) }
+    else toast(`“${mediaNames.get(id)}” loaded in layer ${show.selected + 1} (side ${l.group}).`)
+  } else toast(`“${mediaNames.get(id)}” → layer ${show.selected + 1}`)
+  renderInspector(); refreshAll(); renderMediaSet()
+}
+async function removeMedia(id: string) {
+  show.scene.layers.forEach((x) => { if (x.mediaId === id) x.mediaId = '' })
+  mediaNames.delete(id); mediaBlobs.delete(id); mediaThumbs.delete(id); engine.removeMedia(id)
+  link.send({ type: 'media-remove', id })
+  mediaSet = mediaSet.map((x) => (x === id ? null : x)); saveMediaSet()
+  await deleteMedia(id)
+  renderInspector(); renderMediaSet()
+}
+const msEl = document.getElementById('mediaset')!
+const msFile = el('input', { type: 'file', accept: 'video/*,image/*', multiple: true, style: { display: 'none' } }) as HTMLInputElement
+let msTarget = 0
+msFile.addEventListener('change', () => { addFiles([...(msFile.files ?? [])], msTarget, false); msFile.value = '' })
+function renderMediaSet() {
+  msEl.innerHTML = ''
+  const pages = el('div', { class: 'ms-pages' })
+  for (let p = 0; p < MS_PAGES; p++) {
+    const used = mediaSet.slice(p * MS_PAGE, (p + 1) * MS_PAGE).some(Boolean)
+    const b = el('button', { class: `ms-page ${p === msPage ? 'on' : ''} ${used ? 'used' : ''}`, title: `Media page ${p + 1}` }, String(p + 1))
+    b.addEventListener('click', () => { msPage = p; renderMediaSet() })
+    pages.append(b)
+  }
+  msEl.append(el('div', { class: 'ms-head', title: 'Media set: drop videos or images on a slot. Click a slot to load it into the selected layer. Shift + 1…8 loads slot 1…8 of this page.' },
+    el('h4', {}, 'Media set'), el('span', { class: 'hint' }, `click → layer ${show.selected + 1}`), pages), msFile)
+  const grid = el('div', { class: 'ms-grid' })
+  for (let k = 0; k < MS_PAGE; k++) {
+    const idx = msPage * MS_PAGE + k
+    const id = mediaSet[idx]
+    const users = id ? show.scene.layers.map((x, n) => (x.gen === 'media' && x.mediaId === id ? n + 1 : 0)).filter(Boolean) : []
+    const slot = el('div', { class: `ms-slot ${id ? 'full' : ''} ${users.length ? 'used' : ''}`, title: id ? `${mediaNames.get(id) ?? '?'}${users.length ? ` · in layer ${users.join(', ')}` : ''}` : 'Empty: drop a file here or click to browse' },
+      id && mediaThumbs.get(id) ? el('img', { src: mediaThumbs.get(id)!, alt: '' }) : null,
+      el('span', { class: 'ms-num' }, String(k + 1)),
+      users.length ? el('span', { class: 'ms-use' }, users.join(',')) : null,
+      id ? el('span', { class: 'ms-name' }, mediaNames.get(id) ?? '') : null)
+    if (id) {
+      const del = el('button', { class: 'ms-del', title: 'Remove from the media set (click twice)' }, '✕')
+      del.addEventListener('click', (e) => {
+        e.stopPropagation()
+        if (!del.classList.contains('armed')) {
+          del.classList.add('armed'); del.textContent = users.length ? `delete? (layer ${users.join(',')})` : 'delete?'
+          setTimeout(() => { if (del.isConnected) { del.classList.remove('armed'); del.textContent = '✕' } }, 3000)
+          return
+        }
+        removeMedia(id); toast(`Removed “${mediaNames.get(id) ?? 'media'}”`)
+      })
+      slot.append(del)
+    }
+    slot.addEventListener('click', () => { if (id) loadMedia(id); else { msTarget = idx; msFile.click() } })
+    slot.addEventListener('dragover', (e) => { e.preventDefault(); slot.classList.add('over') })
+    slot.addEventListener('dragleave', () => slot.classList.remove('over'))
+    slot.addEventListener('drop', (e) => {
+      e.preventDefault(); slot.classList.remove('over')
+      const files = [...(e.dataTransfer?.files ?? [])]
+      if (files.length) addFiles(files, idx, false)
+    })
+    grid.append(slot)
+  }
+  msEl.append(grid)
+  requestAnimationFrame(layout)
 }
 
 function renderFxTab() {
@@ -1152,6 +1273,11 @@ document.addEventListener('keydown', (e) => {
   if (ci >= 0 && !e.metaKey && !e.ctrlKey) {
     e.preventDefault()
     if (e.shiftKey) storeClip(ci); else recallClip(ci)
+    return
+  }
+  if (e.shiftKey && /^Digit[1-8]$/.test(e.code)) {
+    const id = mediaSet[msPage * MS_PAGE + parseInt(e.code.slice(5)) - 1]
+    if (id) loadMedia(id)
     return
   }
   if (k >= '1' && k <= '6') { show.selected = parseInt(k) - 1; renderInspector(); highlightSel(); return }
@@ -1310,6 +1436,7 @@ function rebuildAll(resetTab = true) {
   renderInspector()
   renderClips()
   renderQuickFx()
+  renderMediaSet()
   refreshAll()
 }
 
@@ -1323,7 +1450,9 @@ async function boot() {
   setPerform(localStorage.getItem('vj3d.perform') === '1')
   lastSnap = snap(); refreshUndo()
   const stored = await allMedia()
-  for (const m of stored) registerMedia(m.id, m.name, m.blob)
+  for (const m of stored) { registerMedia(m.id, m.name, m.blob); placeInMediaSet(m.id) }
+  mediaSet = mediaSet.map((x) => (x && mediaNames.has(x) ? x : null)); saveMediaSet()
+  renderMediaSet()
   if (stored.length) renderInspector()
   if ('getScreenDetails' in window) {
     // only query silently if already permitted

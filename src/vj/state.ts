@@ -74,7 +74,7 @@ export function normalizeShow(raw: any): ShowState {
   s.lfo = (raw?.lfo?.length === 2 ? raw.lfo : d.lfo) as ShowState['lfo']
   s.clips = d.clips.map((c, i) => {
     const r = raw?.clips?.[i]
-    return r ? { name: r.name ?? c.name, scene: r.scene ? normalizeScene(r.scene) : null, thumb: r.thumb ?? null } : c
+    return r ? { name: r.name ?? c.name, scene: r.scene ? normalizeScene(r.scene) : null, thumb: r.thumb ?? null, xf: r.xf } : c
   })
   s.autopilot = { ...d.autopilot, ...(raw?.autopilot ?? {}) }
   s.freeze = false
