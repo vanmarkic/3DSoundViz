@@ -60,6 +60,8 @@ export interface LayerState {
   ry: Param
   fov: number // 0 = flat (parallax) … 1 = strong perspective
   auto: AutoAnim
+  /** Section switches (Modul8-style arming): off = the section's settings are kept but bypassed */
+  off: { img: boolean; key: boolean; lfx: boolean }
 }
 
 /** One-click animation (Modul8 ANIMATION FX): amounts 0..1, all on one tempo-synced cycle. */

@@ -178,7 +178,8 @@ export function select<T extends string | number>(options: { v: T; l: string; t?
   return s
 }
 
-/** A modulatable parameter: fader + modulation source + amount. */
+/** A modulatable parameter: fader + a small ∿ chip that opens the modulation (source + amount).
+ *  The modulation row only shows when a source is set or the chip is opened, so rows stay one line high. */
 export function paramRow(label: string, get: () => Param, id?: string, def?: number, fmt?: (v: number) => string) {
   const s = slider({ label, get: () => get().v, set: (v) => (get().v = v), id, def, fmt, cls: label === 'Hue' ? 'hue' : undefined })
   const src = select(MOD_SOURCES.map((m) => ({ v: m, l: m === 'none' ? 'mod: off' : `mod: ${m}` })), () => get().mod.src, (v) => {
@@ -187,12 +188,79 @@ export function paramRow(label: string, get: () => Param, id?: string, def?: num
     if (p.mod.src === 'none' && v !== 'none' && Math.abs(p.mod.amt) < 0.02) p.mod.amt = 0.5
     p.mod.src = v
   }, 'mod-src')
-  src.title = 'Modulation: move this fader automatically with the audio (bass, mid, high, level), the beat or an LFO. The blue bar under it is the amount.'
+  src.title = 'Modulation: move this fader automatically with the audio (bass, mid, high, level), the beat or an LFO. The blue bar is the amount.'
   const amt = slider({
     label: 'amount', get: () => (get().mod.amt + 1) / 2, set: (v) => (get().mod.amt = v * 2 - 1), def: 0.5,
     fmt: (v) => `${v >= 0.5 ? '+' : ''}${Math.round((v * 2 - 1) * 100)}`, cls: 'amt', id: id ? `${id}.amt` : undefined
   })
+  const chip = el('button', { class: 'mod-chip', type: 'button', title: 'Modulation: click to make this fader follow the audio, the beat or an LFO' }, '∿')
   const row = el('div', { class: 'param' }, s, el('div', { class: 'mod' }, src, amt))
-  onRefresh(row, () => row.classList.toggle('modded', get().mod.src !== 'none'))
+  chip.addEventListener('click', (e) => { e.stopPropagation(); row.classList.toggle('mod-open') })
+  const lab = s.querySelector('label')!
+  lab.insertBefore(chip, lab.querySelector('.val'))
+  onRefresh(row, () => {
+    const m = get().mod.src
+    row.classList.toggle('modded', m !== 'none')
+    chip.textContent = m === 'none' ? '∿' : `∿ ${m}`
+    chip.classList.toggle('on', m !== 'none')
+  })
   return Object.assign(row, { setLive: s.setLive })
+}
+
+/** A rotary knob (Modul8-style, compact): drag up/down (Shift = fine), double-click = reset,
+ *  arrow keys or the wheel (once focused) nudge. Same value model as slider(). */
+export function knob(o: SliderOpts & { color?: string }) {
+  const dial = el('div', { class: 'dial', tabindex: '0', role: 'slider', 'aria-label': o.label,
+    title: `${o.label} — drag up/down (Shift = fine) · double-click = reset · ↑/↓` })
+  const val = el('span', { class: 'kval' })
+  const root = el('div', { class: `knob ${o.cls ?? ''}` }, dial, el('span', { class: 'klab' }, o.label), val)
+  if (o.color) root.style.setProperty('--k', o.color)
+  const fmt = o.fmt ?? ((v: number) => String(Math.round(v * 100)))
+  const clamp = (v: number) => Math.max(0, Math.min(1, v))
+  const show = () => {
+    const v = o.get()
+    dial.style.setProperty('--v', String(v))
+    val.textContent = fmt(v)
+    dial.setAttribute('aria-valuenow', String(Math.round(v * 100)))
+    root.classList.toggle('changed', o.def !== undefined && Math.abs(v - o.def) > 0.004)
+  }
+  const set = (v: number) => { o.set(clamp(v)); show(); uiHooks.changed() }
+  let drag: { id: number; y: number; v: number } | null = null
+  dial.addEventListener('pointerdown', (e) => {
+    if (learnHook.active || e.button !== 0) return
+    dial.focus({ preventScroll: true })
+    drag = { id: e.pointerId, y: e.clientY, v: o.get() }
+    dial.setPointerCapture(e.pointerId)
+    e.preventDefault()
+  })
+  dial.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return
+    const d = (drag.y - e.clientY) / 160
+    set(drag.v + d * (e.shiftKey ? 0.15 : 1))
+    if (e.shiftKey) { drag.y = e.clientY; drag.v = o.get() }
+  })
+  const end = (e: PointerEvent) => { if (drag && e.pointerId === drag.id) { drag = null; uiHooks.commit() } }
+  dial.addEventListener('pointerup', end)
+  dial.addEventListener('pointercancel', () => { drag = null })
+  dial.addEventListener('dblclick', () => { if (o.def !== undefined) { set(o.def); uiHooks.commit() } })
+  let wheelT = 0
+  dial.addEventListener('wheel', (e) => {
+    if (document.activeElement !== dial) return
+    e.preventDefault()
+    set(o.get() - Math.sign(e.deltaY) * (e.shiftKey ? 0.05 : 0.01))
+    clearTimeout(wheelT); wheelT = window.setTimeout(() => uiHooks.commit(), 400)
+  }, { passive: false })
+  dial.addEventListener('keydown', (e) => {
+    const step = e.shiftKey ? 0.1 : 0.01
+    let v: number | null = null
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') v = o.get() + step
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') v = o.get() - step
+    else if ((e.key === 'Backspace' || e.key === 'Delete') && o.def !== undefined) v = o.def
+    if (v === null) return
+    e.preventDefault(); e.stopPropagation()
+    set(v); uiHooks.commit()
+  })
+  midiAttach(dial, o.id)
+  onRefresh(root, show)
+  return root
 }

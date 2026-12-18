@@ -8,11 +8,11 @@ import { putMedia, deleteMedia, allMedia } from '../store'
 import { DEFAULT_CODE, GENERATORS, genById } from '../gen'
 import { parseIsf, isfNorm, isfValue, ISF_EXAMPLE } from '../isf'
 import {
-  buildFrame, clone, defaultShow, lerpInto, randomizeLayer, randomizeScene, loadShow, makeLayer, normalizeShow, saveShow, setGenerator, speedRate,
+  buildFrame, clone, defaultShow, lerpInto, randomizeLayer, randomizeScene, loadShow, makeLayer, normalizeShow, normalizeScene, saveShow, setGenerator, speedRate,
   type ModInputs
 } from '../state'
 import { BLEND_MODES, CLIP_COUNT, LAYER_COUNT, type Frame, type LayerState, type Scene, type ShowState, type AutoAnim } from '../types'
-import { el, slider, toggle, button, select, paramRow, refreshAll, onRefresh, learnHook, uiHooks } from './ui'
+import { el, slider, knob, toggle, button, select, paramRow, refreshAll, onRefresh, learnHook, uiHooks } from './ui'
 
 // ---------------------------------------------------------------- state
 let show: ShowState = loadShow() ?? defaultShow()
@@ -596,6 +596,7 @@ top.append(
       midiBtn, keyBtn,
       el('div', { class: 'pop-title' }, 'Display'),
       keysToggle,
+      toggle('Compact layer strips', () => document.body.classList.contains('compact'), (v) => { document.body.classList.toggle('compact', v); localStorage.setItem('vj3d.compact', v ? '1' : '0'); requestAnimationFrame(layout) }),
       toggle('PREVIEW and NEXT monitors beside PROGRAM', () => showPanes, (v) => { showPanes = v; localStorage.setItem('vj3d.panes', v ? '1' : '0'); layout() }),
       el('div', { class: 'pop-row' }, el('span', { class: 'lbl' }, 'Monitor quality'),
         select([{ v: 1, l: 'HQ' }, { v: 0.75, l: '75%' }, { v: 0.5, l: '50%' }, { v: 0, l: 'off' }], () => previewScale,
@@ -635,6 +636,78 @@ master.append(
     select([{ v: 0.25, l: 'strobe ¼ beat' }, { v: 0.5, l: 'strobe ½ beat' }, { v: 1, l: 'strobe 1 beat' }, { v: 2, l: 'strobe 2 beats' }], () => show.scene.fx.strobeDiv, (v) => (show.scene.fx.strobeDiv = v)),
     )
 )
+
+// ---------------------------------------------------------------- gesture recording (Modul8 record / play)
+// Records every change to the layers, FX and crossfader, then plays it back (looping or once).
+// Kept in memory until the page reloads.
+type Take = { t: number; s: string; xf: number }[]
+let rec: { t0: number; frames: Take; last: string; lastXf: number; lastT: number } | null = null
+let take: Take | null = null
+let play: { t0: number; i: number } | null = null
+let playLoop = true
+const REC_MAX = 10 * 60 * 1000
+const recTime = el('span', { class: 'rec-time', title: 'Length of the recorded take' })
+function recStart() {
+  play = null
+  rec = { t0: performance.now(), frames: [], last: '', lastXf: -1, lastT: -1e9 }
+  toast('Recording your gestures: faders, FX, crossfader, visuals. Press ■ to stop.')
+  refreshAll()
+}
+function recStop() {
+  if (rec) {
+    if (rec.frames.length) rec.frames.push({ t: performance.now() - rec.t0, s: rec.last, xf: rec.lastXf })
+    take = rec.frames.length ? rec.frames : take
+    rec = null
+    if (take) toast(`Take recorded: ${(take[take.length - 1].t / 1000).toFixed(1)} s. Press ▶ to play it back.`)
+  }
+  if (play) { play = null; toast('Playback stopped') }
+  refreshAll()
+}
+function recPlay() {
+  if (!take) { toast('Nothing recorded yet: press ● first'); return }
+  rec = null
+  play = { t0: performance.now(), i: -1 }
+  refreshAll()
+}
+function stepRec(now: number) {
+  if (rec) {
+    if (now - rec.lastT < 33) return
+    rec.lastT = now
+    const s = snap()
+    if (s !== rec.last || show.crossfade !== rec.lastXf) {
+      rec.frames.push({ t: now - rec.t0, s, xf: show.crossfade }); rec.last = s; rec.lastXf = show.crossfade
+    }
+    if (now - rec.t0 > REC_MAX) { recStop(); toast('Recording stopped at 10 minutes') }
+  } else if (play && take) {
+    const el = now - play.t0
+    let i = play.i
+    while (i + 1 < take.length && take[i + 1].t <= el) i++
+    if (i !== play.i && i >= 0) {
+      const gens = show.scene.layers.map((l) => l.gen + l.mediaId).join()
+      show.scene = JSON.parse(take[i].s); show.crossfade = take[i].xf
+      play.i = i
+      if (show.scene.layers.map((l) => l.gen + l.mediaId).join() !== gens) rebuildAll(false); else uiDirty = true
+    }
+    if (el > take[take.length - 1].t) {
+      if (playLoop) play = { t0: now, i: -1 }
+      else { play = null; refreshAll() }
+    }
+  }
+}
+const recBtn = button('●', () => (rec ? recStop() : recStart()), 'rec', 'rec-btn')
+recBtn.title = 'Record your gestures (faders, FX, crossfader, visuals). Click again or ■ to stop.'
+const playBtn = button('▶', () => (play ? recStop() : recPlay()), 'rec.play', 'rec-btn')
+playBtn.title = 'Play the recorded take back'
+const stopBtn = button('■', () => recStop(), 'rec.stop', 'rec-btn')
+stopBtn.title = 'Stop recording / playback'
+const loopBtn = toggle('⟳', () => playLoop, (v) => (playLoop = v), undefined, 'rec-btn')
+loopBtn.title = 'Loop the take'
+onRefresh(recBtn, () => {
+  recBtn.classList.toggle('on', !!rec); playBtn.classList.toggle('on', !!play)
+  const len = rec ? (performance.now() - rec.t0) / 1000 : take ? take[take.length - 1].t / 1000 : 0
+  recTime.textContent = rec ? `REC ${len.toFixed(0)} s` : take ? `${len.toFixed(1)} s` : ''
+})
+master.append(el('div', { class: 'row rec-row', title: 'Gesture recorder' }, el('span', { class: 'lbl' }, 'Gestures'), recBtn, playBtn, stopBtn, loopBtn, recTime))
 
 const clipsEl = document.getElementById('clips')!
 const CLIP_KEYS = 'qwertyuiasdfghjk'
@@ -766,14 +839,14 @@ function recallClip(i: number, now = false) {
   if (c.xf !== undefined && Math.abs(c.xf - show.crossfade) > 0.01) {
     if (show.transition > 0.05) fadeTo(c.xf); else show.crossfade = c.xf
   }
-  const target = clone(c.scene)
+  const target = normalizeScene(clone(c.scene))
   if (show.transition > 0.05) {
     // switch generators now, fade numbers over the transition time
     const from = clone(show.scene)
     show.scene.layers.forEach((l, k) => {
       const t = target.layers[k]
       if (l.gen !== t.gen) { from.layers[k].opacity = 0; l.opacity = 0 }
-      Object.assign(l, { gen: t.gen, mediaId: t.mediaId, text: t.text, blend: t.blend, group: t.group, mute: t.mute, solo: t.solo, mirror: t.mirror, invert: t.invert })
+      Object.assign(l, { gen: t.gen, mediaId: t.mediaId, text: t.text, blend: t.blend, group: t.group, mute: t.mute, solo: t.solo, mirror: t.mirror, invert: t.invert, off: { ...t.off } })
       l.p.forEach((p, j) => (p.mod = { ...t.p[j].mod }))
     })
     transition = { from, to: target, t0: performance.now(), dur: show.transition * 1000 }
@@ -798,7 +871,11 @@ function renderMixer() {
   show.scene.layers.forEach((_, i) => {
     const l = () => show.scene.layers[i]
     const name = el('div', { class: 'gen-name' })
-    onRefresh(name, () => { name.textContent = genById(l().gen)?.name ?? '— empty —' })
+    onRefresh(name, () => {
+      const m = l().gen === 'media' && l().mediaId ? mediaNames.get(l().mediaId) : ''
+      name.textContent = m ? m.replace(/\.[a-z0-9]+$/i, '') : genById(l().gen)?.name ?? '— empty —'
+      name.title = m ? `Media: ${m}` : ''
+    })
     const strip = el('div', { class: 'strip' },
       el('div', { class: 'strip-head' }, el('span', { class: 'num' }, String(i + 1)), name, el('div', { class: 'air' })),
       slider({ label: 'Opacity', get: () => l().opacity, set: (v) => (l().opacity = v), id: `L${i + 1}.opacity`, def: 1, vertical: true }),
@@ -843,6 +920,40 @@ function renderQuickFx() {
       toggle('Invert', () => fx().invert, (v) => (fx().invert = v), 'fx.invert')))
 }
 
+// ---------------------------------------------------------------- Perform deck: the selected layer on knobs, no scrolling
+function renderDeck() {
+  const d = document.getElementById('deck')!
+  d.innerHTML = ''
+  const title = el('span', { class: 'deck-name' })
+  onRefresh(title, () => { title.textContent = `Layer ${show.selected + 1} · ${genById(L().gen)?.name ?? 'empty'}` })
+  const id = (k: string) => `sel.${k}`
+  const K = (label: string, get: () => number, set: (v: number) => void, def: number, k: string, fmt?: (v: number) => string) =>
+    knob({ label, get, set, def, fmt, id: id(k) })
+  const pv = (f: () => { v: number }) => ({ get: () => f().v, set: (v: number) => (f().v = v) })
+  const knobs = el('div', { class: 'deck-knobs' },
+    K('Scale', pv(() => L().scale).get, pv(() => L().scale).set, 0.5, 'scale'),
+    K('Rotate', pv(() => L().rot).get, pv(() => L().rot).set, 0.5, 'rot'),
+    K('Hue', pv(() => L().hue).get, pv(() => L().hue).set, 0, 'hue'),
+    K('Sat', () => L().sat, (v) => (L().sat = v), 0.85, 'sat'),
+    K('Speed', () => L().speed, (v) => (L().speed = v), 0.5, 'speed', (v) => `${speedRate(v).toFixed(1)}×`),
+    K('Bright', () => L().bright, (v) => (L().bright = v), 0.5, 'bright'),
+    K('Contrast', () => L().contrast, (v) => (L().contrast = v), 0.5, 'contrast'),
+    K('Blur', () => L().blur, (v) => (L().blur = v), 0, 'blur'),
+    K('Luma key', () => L().key, (v) => (L().key = v), 0, 'key'),
+    K('Pixelate', pv(() => L().lpix).get, pv(() => L().lpix).set, 0, 'pix'),
+    K('RGB split', pv(() => L().lrgb).get, pv(() => L().lrgb).set, 0, 'rgb'),
+    K('Tilt', pv(() => L().rx).get, pv(() => L().rx).set, 0.5, 'rx'))
+  const anim = toggle('✨ Animate', () => L().auto.on, (v) => { L().auto.on = v; if (v && autoAmt(L().auto) < 0.001) Object.assign(L().auto, AUTO_PRESET) }, id('auto'), 'auto-go')
+  const sw = (lab: string, k: 'img' | 'key' | 'lfx') => {
+    const b = toggle(lab, () => !L().off[k], (v) => (L().off[k] = !v), id('on.' + k), 'deck-sw')
+    b.title = `${lab} section on / off (settings are kept when off)`
+    return b
+  }
+  d.append(el('div', { class: 'deck-head', title: 'The selected layer (click a strip to choose). Drag a knob up / down, double-click = reset.' }, title,
+    el('div', { class: 'deck-sws' }, anim, sw('Image', 'img'), sw('Key', 'key'), sw('FX', 'lfx'),
+      toggle('Beat strobe', () => L().strobe, (v) => (L().strobe = v), id('strobe'), 'deck-sw'))), knobs)
+}
+
 /** Strip state: what the audience sees right now. */
 function markStrips(f: Frame) {
   const h = msEl.querySelector('.ms-head .hint')
@@ -864,6 +975,14 @@ function highlightSel() {
   const h = msEl.querySelector('.ms-head .hint'); if (h) h.textContent = `click → layer ${show.selected + 1}`
   mixer.querySelectorAll('.strip').forEach((s, i) => s.classList.toggle('sel', i === show.selected))
   document.querySelectorAll('#thumb-labels span').forEach((s, i) => s.classList.toggle('sel', i === show.selected))
+  markPlaying()
+  refreshAll()
+}
+/** Media set: outline the slot the selected layer is playing (Modul8 shows it in red). */
+function markPlaying() {
+  const l = L()
+  const cur = l.gen === 'media' ? l.mediaId : ''
+  msEl.querySelectorAll<HTMLElement>('.ms-slot').forEach((s) => s.classList.toggle('playing', !!cur && s.dataset.id === cur))
 }
 
 // thumbnail labels (click to select layer)
@@ -900,16 +1019,28 @@ function renderInspector() {
 }
 
 // collapsible inspector sections, remembered across layers and reloads
-const collapsed = new Set<string>(JSON.parse(localStorage.getItem('vj3d.collapsed') ?? '[]'))
+// first visit: only the sections used all the time are open, so the essentials fit without scrolling
+const collapsed = new Set<string>(JSON.parse(localStorage.getItem('vj3d.collapsed.v2') ?? '["Auto animation","Position, 3D & mirror","Keying","Layer FX"]'))
 function section(title: string, ...children: (Node | null)[]) {
   const key = title.replace(/^Layer \d+ — /, '').replace(/^.+ — parameters$/, 'parameters')
-  const h = el('h4', { class: 'fold', title: 'Click to fold / unfold' }, title)
+  const h = el('h4', { class: 'fold', title: 'Click to fold / unfold' }, el('span', { class: 'fold-t' }, title))
   const sec = el('section', { class: `sec ${collapsed.has(key) ? 'folded' : ''}` }, h, el('div', { class: 'sec-body' }, ...children))
   h.addEventListener('click', () => {
     if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key)
     sec.classList.toggle('folded', collapsed.has(key))
-    localStorage.setItem('vj3d.collapsed', JSON.stringify([...collapsed]))
+    localStorage.setItem('vj3d.collapsed.v2', JSON.stringify([...collapsed]))
   })
+  return sec
+}
+/** A section with an ON/OFF switch in its title (Modul8-style arming): set it up off air, switch it on at the right moment.
+ *  Off keeps every value, it only bypasses them. */
+function armedSection(title: string, get: () => boolean, set: (v: boolean) => void, id: string | undefined, ...children: (Node | null)[]) {
+  const sec = section(title, ...children)
+  const sw = toggle('ON', get, set, id, 'sec-sw')
+  sw.title = `${title}: on / off. Off keeps your settings but bypasses them, so you can prepare the look and switch it on live.`
+  sw.addEventListener('click', (e) => e.stopPropagation())
+  onRefresh(sw, () => { sw.textContent = get() ? 'ON' : 'OFF'; sec.classList.toggle('bypassed', !get()) })
+  sec.querySelector('h4')!.append(sw)
   return sec
 }
 
@@ -1100,10 +1231,9 @@ function renderLayerTab() {
 
   inspector.append(section(g.id === 'media' ? 'Size & colour' : 'Speed, size & colour',
     g.id === 'media' ? null : slider({ label: 'Speed (this layer)', get: () => L().speed, set: (v) => (L().speed = v), id: id('speed'), def: 0.5, fmt: (v) => `${speedRate(v).toFixed(2)}×` }),
-    paramRow('Scale', () => L().scale, id('scale'), 0.5),
-    paramRow('Rotate', () => L().rot, id('rot'), 0.5),
-    paramRow('Hue', () => L().hue, id('hue')),
-    slider({ label: 'Saturation (this layer)', get: () => L().sat, set: (v) => (L().sat = v), id: id('sat'), def: 0.85 })))
+    el('div', { class: 'row two' }, paramRow('Scale', () => L().scale, id('scale'), 0.5), paramRow('Rotate', () => L().rot, id('rot'), 0.5)),
+    el('div', { class: 'row two' }, paramRow('Hue', () => L().hue, id('hue')),
+      slider({ label: 'Saturation', get: () => L().sat, set: (v) => (L().sat = v), id: id('sat'), def: 0.85 }))))
 
   // position pad (Modul8 GRID): drag to place, double-click to centre
   const dot = el('div', { class: 'xy-dot' })
@@ -1126,8 +1256,7 @@ function renderLayerTab() {
       slider({ label: 'Position X (← →)', get: () => L().x, set: (v) => (L().x = v), id: id('x'), def: 0.5 }),
       slider({ label: 'Position Y (↓ ↑)', get: () => L().y, set: (v) => (L().y = v), id: id('y'), def: 0.5 }),
       slider({ label: 'Perspective', get: () => L().fov, set: (v) => (L().fov = v), id: id('fov'), def: 0.5 }))),
-    paramRow('Tilt ↕ (X axis)', () => L().rx, id('rx'), 0.5),
-    paramRow('Tilt ↔ (Y axis)', () => L().ry, id('ry'), 0.5),
+    el('div', { class: 'row two' }, paramRow('Tilt ↕ (X axis)', () => L().rx, id('rx'), 0.5), paramRow('Tilt ↔ (Y axis)', () => L().ry, id('ry'), 0.5)),
     button('Reset position & 3D', () => { const l = L(); l.x = 0.5; l.y = 0.5; l.rx = { v: 0.5, mod: { src: 'none', amt: 0 } }; l.ry = { v: 0.5, mod: { src: 'none', amt: 0 } }; l.fov = 0.5; refreshAll(); uiHooks.commit() }, undefined, 'small quiet'),
     el('div', { class: 'row' },
       el('span', { class: 'lbl' }, 'Mirror'),
@@ -1135,7 +1264,7 @@ function renderLayerTab() {
       toggle('Invert', () => L().invert, (v) => (L().invert = v), id('invert')))))
 
   const tintS = (n: number, lab: string) => slider({ label: lab, get: () => L().tint[n], set: (v) => (L().tint[n] = v), id: id('tint' + 'rgb'[n]), def: 1, cls: 'tint-' + 'rgb'[n] })
-  const imgSec = section('Image',
+  const imgSec = armedSection('Image', () => !L().off.img, (v) => (L().off.img = !v), id('on.img'),
     el('div', { class: 'row two' },
       slider({ label: 'Brightness', get: () => L().bright, set: (v) => (L().bright = v), id: id('bright'), def: 0.5 }),
       slider({ label: 'Contrast', get: () => L().contrast, set: (v) => (L().contrast = v), id: id('contrast'), def: 0.5 })),
@@ -1153,14 +1282,13 @@ function renderLayerTab() {
     try { const r = await new (window as any).EyeDropper().open(); setHex(r.sRGBHex) } catch { /* cancelled */ }
   }, undefined, 'small') : null
   if (dropper) dropper.title = 'Pick the colour to remove anywhere on screen (e.g. on the layer preview)'
-  inspector.append(section('Keying',
+  inspector.append(armedSection('Keying', () => !L().off.key, (v) => (L().off.key = !v), id('on.key'),
     slider({ label: 'Luma key (black = transparent)', get: () => L().key, set: (v) => (L().key = v), id: id('key'), def: 0 }),
     el('div', { class: 'row keyrow' }, el('span', { class: 'lbl' }, 'Chroma key'), keyCol, swatch('#00ff00', 'Green'), swatch('#0000ff', 'Blue'), dropper),
     slider({ label: 'Chroma tolerance (0 = off)', get: () => L().ctol, set: (v) => (L().ctol = v), id: id('ctol'), def: 0 })))
 
-  inspector.append(section('Layer FX',
-    paramRow('Pixelate', () => L().lpix, id('pix'), 0),
-    paramRow('RGB split', () => L().lrgb, id('rgb'), 0),
+  inspector.append(armedSection('Layer FX', () => !L().off.lfx, (v) => (L().off.lfx = !v), id('on.lfx'),
+    el('div', { class: 'row two' }, paramRow('Pixelate', () => L().lpix, id('pix'), 0), paramRow('RGB split', () => L().lrgb, id('rgb'), 0)),
     el('div', { class: 'row' }, toggle('Beat strobe', () => L().strobe, (v) => (L().strobe = v), id('strobe')))))
 }
 
@@ -1174,7 +1302,7 @@ function autoSection(id: (k: string) => string) {
   const stopBtn = button('Reset', () => { Object.assign(L().auto, { move: 0, scale: 0, rot: 0, spin: 0, color: 0, on: false }); refreshAll(); uiHooks.commit() }, id('auto.stop'), 'small')
   stopBtn.title = 'Stop and set every amount back to 0'
   const aS = (k: 'move' | 'scale' | 'rot' | 'spin' | 'color', lab: string) => slider({ label: lab, get: () => A()[k], set: (v) => { A()[k] = v; if (v > 0.001 && !A().on) { A().on = true; refreshAll() } }, id: id('auto.' + k), def: 0 })
-  return section('Auto animation',
+  return armedSection('Auto animation', () => A().on, (v) => { A().on = v; if (v && autoAmt(A()) < 0.001) Object.assign(A(), AUTO_PRESET) }, undefined,
     el('div', { class: 'row' }, autoBtn, stopBtn,
       select([1, 2, 4, 8, 16, 32].map((b) => ({ v: b, l: `cycle ${b} beat${b > 1 ? 's' : ''}` })), () => A().beats, (v) => (A().beats = v)),
       select([{ v: 'smooth', l: 'smooth' }, { v: 'linear', l: 'linear' }, { v: 'random', l: 'random' }, { v: 'sound', l: 'sound (bass)' }] as { v: AutoAnim['style']; l: string }[], () => A().style, (v) => (A().style = v))),
@@ -1428,7 +1556,7 @@ function renderMediaSet() {
     const idx = msPage * MS_PAGE + k
     const id = mediaSet[idx]
     const users = id ? show.scene.layers.map((x, n) => (x.gen === 'media' && x.mediaId === id ? n + 1 : 0)).filter(Boolean) : []
-    const slot = el('div', { class: `ms-slot ${id ? 'full' : ''} ${users.length ? 'used' : ''}`, title: id ? `${mediaNames.get(id) ?? '?'}${users.length ? ` · in layer ${users.join(', ')}` : ''}` : 'Empty: drop a file here or click to browse' },
+    const slot = el('div', { 'data-id': id ?? '', class: `ms-slot ${id ? 'full' : ''} ${users.length ? 'used' : ''}`, title: id ? `${mediaNames.get(id) ?? '?'}${users.length ? ` · in layer ${users.join(', ')}` : ''}` : 'Empty: drop a file here or click to browse' },
       id && mediaThumbs.get(id) ? el('img', { src: mediaThumbs.get(id)!, alt: '' }) : null,
       el('span', { class: 'ms-num' }, String(k + 1)),
       k < 8 ? el('span', { class: 'ms-key', title: `Shift + ${k + 1}` }, `⇧${k + 1}`) : null,
@@ -1459,6 +1587,7 @@ function renderMediaSet() {
     grid.append(slot)
   }
   msEl.append(grid)
+  markPlaying()
   requestAnimationFrame(layout)
 }
 
@@ -1534,9 +1663,9 @@ function renderModTab() {
   const others = ['bass', 'mid', 'high', 'level', 'beat', 'random'].map((src) => ({ src, u: modUsers(src) })).filter((x) => x.u.length)
   if (others.length) inspector.append(section('Other modulation in use', ...others.map((x) => usedBy(x.src, true))))
   inspector.append(section('Just want it to move?', el('p', { class: 'hint' }, 'Layer tab → “Auto animation” → ✨ Animate makes the selected layer move, breathe, tilt and change colour on the tempo in one click.'),
-    button('Go to Auto animation', () => { tab = 'layer'; renderInspector(); requestAnimationFrame(() => [...inspector.querySelectorAll('h4')].find((h) => h.textContent === 'Auto animation')?.scrollIntoView({ block: 'start' })) }, undefined, 'small')))
+    button('Go to Auto animation', () => { tab = 'layer'; renderInspector(); requestAnimationFrame(() => [...inspector.querySelectorAll('h4 .fold-t')].find((h) => h.textContent === 'Auto animation')?.scrollIntoView({ block: 'start' })) }, undefined, 'small')))
   inspector.append(section('How modulation works', el('p', { class: 'hint' },
-    'Every parameter with a “mod: off” menu can be driven by audio (level, bass, mid, high), the beat pulse, LFO 1/2 (synced to BPM) or a random value per beat. The small fader sets the amount (−100…+100). The white tick on a fader shows the live value.')))
+    'Every parameter with a ∿ button can be driven by audio (level, bass, mid, high), the beat pulse, LFO 1/2 (synced to BPM) or a random value per beat. The small fader sets the amount (−100…+100). The white tick on a fader shows the live value.')))
   inspector.append(section('MIDI',
     el('p', { class: 'hint' }, 'Click “MIDI learn”, click any fader, button or clip, then move a knob or hit a pad. “sel.*” targets always follow the selected layer.'),
     button('MIDI learn', () => midiBtn.click(), undefined, 'small'),
@@ -1587,8 +1716,15 @@ function registerMidiTargets() {
     midi.register(`${n}.vrestart`, { trigger: () => restartVideo(i) })
     midi.register(`${n}.vpause`, { trigger: () => { l().vid.pause = !l().vid.pause; markDirty() } })
     for (const m of ['loop', 'ping', 'once'] as const) midi.register(`${n}.vmode.${m}`, { trigger: () => { l().vid.mode = m; markDirty() } })
+    for (const k of ['img', 'key', 'lfx'] as const) midi.register(`${n}.on.${k}`, { trigger: () => { l().off[k] = !l().off[k]; markDirty() } })
   }
   for (let k = 0; k < 4; k++) num(`sel.p${k + 1}`, () => L().p[k])
+  // the Perform deck: always the selected layer
+  for (const [k, f] of [['scale', () => L().scale], ['rot', () => L().rot], ['hue', () => L().hue], ['pix', () => L().lpix], ['rgb', () => L().lrgb], ['rx', () => L().rx]] as const) num(`sel.${k}`, f)
+  for (const k of ['sat', 'speed', 'bright', 'contrast', 'blur', 'key'] as const) midi.register(`sel.${k}`, { set: (v) => { L()[k] = v; markDirty() } })
+  for (const k of ['img', 'key', 'lfx'] as const) midi.register(`sel.on.${k}`, { trigger: () => { L().off[k] = !L().off[k]; markDirty() } })
+  midi.register('sel.auto', { trigger: () => { const a = L().auto; a.on = !a.on; if (a.on && autoAmt(a) < 0.001) Object.assign(a, AUTO_PRESET); markDirty() } })
+  midi.register('sel.strobe', { trigger: () => { L().strobe = !L().strobe; markDirty() } })
   midi.register('crossfade', { set: (v) => { show.crossfade = v; markDirty() } })
   midi.register('speed', { set: (v) => { show.masterSpeed = v; markDirty() } })
   midi.register('master', { set: (v) => { show.master = v; markDirty() } })
@@ -1618,6 +1754,9 @@ function registerMidiTargets() {
   midi.register('fx.mirrorv', { trigger: () => { fx().mirror = (fx().mirror ^ 2) as any; markDirty() } })
   midi.register('fx.invert', { trigger: () => { fx().invert = !fx().invert; markDirty() } })
   for (let i = 0; i < CLIP_COUNT; i++) midi.register(`clip.${i}`, { trigger: () => recallClip(i) })
+  midi.register('rec', { trigger: () => (rec ? recStop() : recStart()) })
+  midi.register('rec.play', { trigger: () => (play ? recStop() : recPlay()) })
+  midi.register('rec.stop', { trigger: () => recStop() })
 }
 
 // ---------------------------------------------------------------- keyboard
@@ -1737,6 +1876,7 @@ function tick(renderPreview: boolean) {
   show.scene.layers.forEach((l, i) => (layerTimes[i] += dt * speedRate(l.speed) * speedRate(show.masterSpeed ?? 0.5)))
   const au = { level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high }
   // the audience never sees solo: it is a cue on the control-room monitor only
+  stepRec(now)
   const vids = stepVideos(dt)
   const frame = buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, true, vids)
   const cue = show.scene.layers.some((l) => l.solo && l.gen)
@@ -1815,6 +1955,7 @@ function rebuildAll(resetTab = true) {
   renderInspector()
   renderClips()
   renderQuickFx()
+  renderDeck()
   renderMediaSet()
   refreshAll()
 }
@@ -1826,6 +1967,7 @@ async function boot() {
   new ResizeObserver(layout).observe(leftCol)
   registerMidiTargets()
   rebuildAll()
+  document.body.classList.toggle('compact', localStorage.getItem('vj3d.compact') === '1')
   setPerform(localStorage.getItem('vj3d.perform') === '1')
   lastSnap = snap(); refreshUndo()
   const stored = await allMedia()
