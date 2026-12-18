@@ -15,7 +15,8 @@ export function makeLayer(gen = '', group: 'A' | 'B' = 'A'): LayerState {
   return {
     gen, mediaId: '', text: 'VJ', code: DEFAULT_CODE, isf: ISF_EXAMPLE, opacity: gen ? 1 : 0, blend: 'normal', group, mute: false, solo: false, speed: 0.5,
     p: d.map((v) => P(v)), hue: P(Math.random()), sat: 0.85, scale: P(0.5), rot: P(0.5), x: 0.5, y: 0.5, mirror: 0, invert: false,
-    lpix: P(0), lrgb: P(0), key: 0, strobe: false, vid: defaultVid()
+    lpix: P(0), lrgb: P(0), key: 0, strobe: false, vid: defaultVid(),
+    bright: 0.5, contrast: 0.5, tint: [1, 1, 1], blur: 0, ckey: [0, 1, 0], ctol: 0, swap: 0
   }
 }
 
@@ -161,6 +162,9 @@ export function buildFrame(
       invert: l.invert ? 1 : 0,
       seed: (i + 1) * 0.137,
       lfx: [resolve(l.lpix, m), resolve(l.lrgb, m), l.key, 0] as [number, number, number, number],
+      img: [l.bright, l.contrast, l.blur, l.ctol] as [number, number, number, number],
+      tint: [l.tint[0], l.tint[1], l.tint[2], 0] as [number, number, number, number],
+      ckey: [l.ckey[0], l.ckey[1], l.ckey[2], 0] as [number, number, number, number],
       vt: vids[i]?.t ?? -1,
       vr: vids[i]?.r ?? 1
     }

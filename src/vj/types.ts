@@ -47,6 +47,14 @@ export interface LayerState {
   key: number // luma key: dark pixels become transparent
   strobe: boolean // layer flashes on the beat
   vid: VideoPlay // playback of a video file (media layers)
+  // image controls (Modul8-style), applied in the composite
+  bright: number // 0..1, 0.5 neutral
+  contrast: number // 0..1, 0.5 neutral
+  tint: [number, number, number] // colorize: RGB multipliers 0..1 (1,1,1 = none)
+  blur: number // 0..1
+  ckey: [number, number, number] // chroma key colour
+  ctol: number // chroma key tolerance, 0 = off
+  swap: number // transition when the content changes: 0 = cut, n = fade through black over n beats
 }
 
 /** Video playback, Modul8-style: rate, direction, loop mode and in/out points (fractions of the clip). */
@@ -147,6 +155,9 @@ export interface LayerFrame {
   invert: number
   seed: number
   lfx: [number, number, number, number] // pixelate, rgb split, luma key, unused
+  img: [number, number, number, number] // brightness, contrast, blur, chroma tolerance
+  tint: [number, number, number, number] // colorize r, g, b, unused
+  ckey: [number, number, number, number] // chroma key colour, unused
   vt: number // video playhead in seconds (-1 = let it run)
   vr: number // signed video playback rate
 }

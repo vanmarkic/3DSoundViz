@@ -35,6 +35,26 @@ function vrate(l: LayerState, span: number) {
   if (l.vid.bars > 0) return span / ((l.vid.bars * 240) / clock.bpm)
   return speedRate(l.vid.rate) * speedRate(show.masterSpeed ?? 0.5)
 }
+// ---- per-layer change transition: fade through black, the content swaps at the darkest point
+const dips: ({ t: number; dur: number; apply: (() => void) | null } | null)[] = new Array(LAYER_COUNT).fill(null)
+function swapLayer(i: number, apply: () => void) {
+  const l = show.scene.layers[i]
+  const visible = (lastFrame?.layers[i]?.opacity ?? 0) > 0.01 && !show.blackout
+  if (!l.swap || !visible) { apply(); return }
+  if (dips[i]?.apply) dips[i]!.apply!()
+  dips[i] = { t: 0, dur: (l.swap * 60) / clock.bpm, apply }
+}
+function stepDips(dt: number, frames: Frame[]) {
+  dips.forEach((d, i) => {
+    if (!d) return
+    d.t += dt / d.dur
+    if (d.t >= 0.5 && d.apply) { d.apply(); d.apply = null; refreshAll() }
+    if (d.t >= 1) { dips[i] = null; return }
+    const k = Math.abs(1 - 2 * d.t)
+    for (const f of frames) f.layers[i].opacity *= k
+  })
+}
+
 function restartVideo(i: number) {
   vmid[i] = ''
   if (scrub?.i === i) { scrub.bar.classList.remove('flash'); void scrub.bar.offsetWidth; scrub.bar.classList.add('flash') }
@@ -319,13 +339,89 @@ midiBtn.addEventListener('click', async () => {
     if (!ok) { toast('Web MIDI not available (use Chrome/Edge, allow MIDI).'); return }
     toast(`MIDI inputs: ${midi.inputs.join(', ') || 'none found'}`)
   }
-  learnHook.active = !learnHook.active
+  learnHook.active = !(learnHook.active && learnKind === 'midi')
+  learnKind = 'midi'; keyBtn.classList.remove('on'); keyLearning = null
   midi.learning = null
   document.body.classList.toggle('learning', learnHook.active)
   midiBtn.classList.toggle('on', learnHook.active)
   if (learnHook.active) toast('MIDI learn: click a control, then move a knob/press a pad. Click MIDI learn again to finish.')
 })
+// ---- free keyboard mapping (Modul8-style): any key → any control. Stored per browser.
+const KEYMAP = 'vj3d.keymap.v1'
+let keymap: Record<string, string> = {}
+try { keymap = JSON.parse(localStorage.getItem(KEYMAP) || '{}') } catch { keymap = {} }
+let learnKind: 'midi' | 'key' = 'midi'
+let keyLearning: { id: string; node: HTMLElement } | null = null
+const keyToggles = new Map<string, boolean>()
+const keyLabel = (code: string) => (code.startsWith('Shift+') ? '⇧' : '') + code.replace(/^Shift\+/, '').replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'num ').replace(/^Arrow/, '')
+const keyFor = (id: string) => Object.keys(keymap).find((k) => keymap[k] === id) ?? null
+/** A readable name for a control id, taken from the control itself (“Layer 1 · Brightness”). */
+const keyNames: Record<string, string> = (() => { try { return JSON.parse(localStorage.getItem('vj3d.keynames') || '{}') } catch { return {} } })()
+function niceId(id: string) {
+  if (keyNames[id]) return keyNames[id]
+  const n = document.querySelector(`[data-midi="${CSS.escape(id)}"]`) as HTMLElement | null
+  let lab = n ? (n.getAttribute('aria-label') || n.querySelector('[aria-label]')?.getAttribute('aria-label') || n.textContent || '').replace(/\s+/g, ' ').trim() : ''
+  if (lab.length > 28) lab = ''
+  const m = /^L(\d)\.(.+)$/.exec(id)
+  if (!lab) lab = m ? m[2] : id.startsWith('clip.') ? `clip ${+id.slice(5) + 1}` : id
+  return m ? `Layer ${m[1]} · ${lab}` : lab
+}
+const keyCode = (e: KeyboardEvent) => (e.shiftKey ? 'Shift+' : '') + e.code
+const keyBtn = el('button', { class: 'midi' }, 'Key learn')
+keyBtn.title = 'Assign any key to any fader, button or clip'
+function setKeyLearn(on: boolean) {
+  if (learnHook.active) midiBtn.classList.remove('on')
+  learnKind = 'key'; learnHook.active = on; keyLearning = null; midi.learning = null
+  document.body.classList.toggle('learning', on)
+  keyBtn.classList.toggle('on', on)
+  if (on) toast('Key learn: click a control, then press the key for it (Esc removes its key). Click Key learn again to finish.')
+  else { document.querySelectorAll('.learn-target').forEach((n) => n.classList.remove('learn-target')); toast(`${Object.keys(keymap).length} custom key(s) saved.`) }
+  learnBar.classList.toggle('on', on)
+  refreshAll()
+  if (tab === 'mod') renderInspector()
+}
+keyBtn.addEventListener('click', () => setKeyLearn(!(learnHook.active && learnKind === 'key')))
+const learnBar = el('div', { class: 'learn-bar' },
+  el('b', {}, 'KEY LEARN'), el('span', {}, 'click a control, then press its key · controls do not fire while learning'),
+  el('button', { class: 'done' }, 'Done (Esc)'))
+learnBar.querySelector('.done')!.addEventListener('click', () => setKeyLearn(false))
+document.body.append(learnBar)
+function keyLearned(e: KeyboardEvent) {
+  const { id } = keyLearning!
+  keyLearning = null
+  document.querySelectorAll('.learn-target').forEach((n) => n.classList.remove('learn-target'))
+  if (e.key !== 'Escape') {
+    for (const k of Object.keys(keymap)) if (keymap[k] === id) delete keymap[k]
+    const code = keyCode(e)
+    if (keymap[code]) toast(`${keyLabel(code)} moved from “${niceId(keymap[code])}” to “${niceId(id)}”`)
+    else toast(`Key ${keyLabel(code)} → ${niceId(id)}`)
+    keymap[code] = id
+  } else toast(`No change for “${niceId(id)}”`)
+  localStorage.setItem(KEYMAP, JSON.stringify(keymap))
+  showMidiMapped()
+  if (tab === 'mod') renderInspector()
+}
+/** Fire a mapped key. Buttons trigger; faders toggle between 0 and full. Returns true when the key is mapped. */
+function fireKey(e: KeyboardEvent) {
+  const id = keymap[keyCode(e)]
+  const t = id ? midi.targets.get(id) : null
+  if (!t) return false
+  e.preventDefault()
+  if (t.trigger) t.trigger()
+  else if (t.set) { const on = !keyToggles.get(id); keyToggles.set(id, on); t.set(on ? 1 : 0) }
+  refreshAll()
+  return true
+}
+
 learnHook.pick = (id, node) => {
+  if (learnKind === 'key') {
+    keyLearning = { id, node }
+    delete keyNames[id]; keyNames[id] = niceId(id); localStorage.setItem('vj3d.keynames', JSON.stringify(keyNames))
+    document.querySelectorAll('.learn-target').forEach((n) => n.classList.remove('learn-target'))
+    node.classList.add('learn-target')
+    toast(`Press a key for “${niceId(id)}” (Esc = cancel)…`)
+    return
+  }
   midi.learning = id
   document.querySelectorAll('.learn-target').forEach((n) => n.classList.remove('learn-target'))
   node.classList.add('learn-target')
@@ -338,7 +434,14 @@ midi.onLearned = (id, key) => {
 }
 function showMidiMapped() {
   document.querySelectorAll('[data-midi]').forEach((n) => {
-    n.classList.toggle('mapped', !!midi.keyFor((n as HTMLElement).dataset.midi!))
+    const h = n as HTMLElement, id = h.dataset.midi!
+    h.classList.toggle('mapped', !!midi.keyFor(id))
+    const k = keyFor(id)
+    if (k) { if (!h.dataset.userKey && h.dataset.key) h.dataset.origKey = h.dataset.key; h.dataset.key = keyLabel(k); h.dataset.userKey = '1' }
+    else if (h.dataset.userKey) {
+      if (h.dataset.origKey) h.dataset.key = h.dataset.origKey; else delete h.dataset.key
+      delete h.dataset.userKey; delete h.dataset.origKey
+    }
   })
 }
 midi.onActivity = () => { midiBtn.classList.add('act'); setTimeout(() => midiBtn.classList.remove('act'), 80) }
@@ -486,7 +589,7 @@ top.append(
       newShowBtn,
       installBtn,
       el('div', { class: 'pop-title' }, 'Controllers'),
-      midiBtn,
+      midiBtn, keyBtn,
       el('div', { class: 'pop-title' }, 'Display'),
       keysToggle,
       toggle('PREVIEW and NEXT monitors beside PROGRAM', () => showPanes, (v) => { showPanes = v; localStorage.setItem('vj3d.panes', v ? '1' : '0'); layout() }),
@@ -706,10 +809,14 @@ function renderMixer() {
     ;(strip.querySelector('.mute') as HTMLElement).title = 'M = mute: hide this layer from the audience'
     ;(strip.querySelector('.solo') as HTMLElement).title = 'S = cue: show only this layer on your monitor (the audience is not affected)'
     ;(strip.querySelector('.blend') as HTMLElement).title = 'How this layer mixes with the layers under it'
+    // the first click on a strip that is not selected only selects it: its fader must not move
     strip.addEventListener('pointerdown', (e) => {
-      if ((e.target as HTMLElement).closest('button, select')) return
-      if (show.selected !== i) { show.selected = i; renderInspector(); highlightSel() }
-    })
+      if (learnHook.active || (e.target as HTMLElement).closest('button, select')) return
+      if (show.selected !== i) {
+        show.selected = i; renderInspector(); highlightSel()
+        if ((e.target as HTMLElement).closest('.slider')) { e.preventDefault(); e.stopPropagation() }
+      }
+    }, true)
     onRefresh(strip, () => { strip.classList.toggle('empty', !l().gen); strip.classList.toggle('muted', l().mute); strip.dataset.group = l().group })
     mixer.append(strip)
   })
@@ -741,7 +848,7 @@ function markStrips(f: Frame) {
     st.classList.toggle('offair', !!l.gen && !live)
     const tag = st.querySelector('.air') as HTMLElement
     if (tag) {
-      tag.textContent = !l.gen ? '' : live ? '● live' : l.mute ? 'muted' : 'standby'
+      tag.textContent = dips[i] ? '◐ fading' : !l.gen ? '' : live ? '● live' : l.mute ? 'muted' : 'standby'
       tag.title = !l.gen ? '' : live ? 'The audience sees this layer' : l.mute ? 'Muted' : l.opacity < 0.01 ? 'Fader at 0' : `Side ${l.group} is faded out by the crossfader`
     }
   })
@@ -826,6 +933,15 @@ function renderLayerTab() {
       b.addEventListener('click', () => {
         libOpen = false
         const wasEmpty = !L().gen
+        if (!wasEmpty && L().swap && g.id !== L().gen) {
+          const li = L()
+          swapLayer(show.selected, () => {
+            setGenerator(li, g.id)
+            if (g.id === 'isf') parseIsf(li.isf).mapped.forEach((inp, k) => { li.p[k].v = isfNorm(inp) })
+            renderInspector()
+          })
+          renderInspector(); return
+        }
         setGenerator(L(), g.id)
         if (g.id === 'isf') parseIsf(L().isf).mapped.forEach((inp, k) => { L().p[k].v = isfNorm(inp) })
         // a new layer over visible ones should not hide them
@@ -872,7 +988,9 @@ function renderLayerTab() {
     select(BLEND_MODES.map((b) => ({ v: b, l: BLEND_LABEL[b] })), () => L().blend, (v) => (L().blend = v)),
     el('span', { class: 'lbl' }, 'Side'),
     toggle('A', () => L().group === 'A', () => (L().group = 'A'), undefined, 'side-a'),
-    toggle('B', () => L().group === 'B', () => (L().group = 'B'), undefined, 'side-b'))
+    toggle('B', () => L().group === 'B', () => (L().group = 'B'), undefined, 'side-b'),
+    el('span', { class: 'lbl', title: 'How this layer changes when you load another visual or media' }, 'Change'),
+    select([{ v: 0, l: 'cut' }, { v: 1, l: 'fade 1 beat' }, { v: 4, l: 'fade 1 bar' }, { v: 8, l: 'fade 2 bars' }], () => L().swap, (v) => (L().swap = v), 'quiet'))
   const onAir = el('span', { class: 'onair' })
   onRefresh(onAir, () => {
     const lf = lastFrame?.layers[i]
@@ -989,8 +1107,31 @@ function renderLayerTab() {
       select([{ v: 0, l: 'none' }, { v: 4, l: 'flip ↔' }, { v: 5, l: 'flip ↕' }, { v: 6, l: 'flip both' }, { v: 1, l: 'fold ↔ (symmetric)' }, { v: 2, l: 'fold ↕ (symmetric)' }, { v: 3, l: 'fold both' }], () => L().mirror, (v) => (L().mirror = v)),
       toggle('Invert', () => L().invert, (v) => (L().invert = v), id('invert')))))
 
-  inspector.append(section('Layer FX',
+  const tintS = (n: number, lab: string) => slider({ label: lab, get: () => L().tint[n], set: (v) => (L().tint[n] = v), id: id('tint' + 'rgb'[n]), def: 1, cls: 'tint-' + 'rgb'[n] })
+  const imgSec = section('Image',
+    el('div', { class: 'row two' },
+      slider({ label: 'Brightness', get: () => L().bright, set: (v) => (L().bright = v), id: id('bright'), def: 0.5 }),
+      slider({ label: 'Contrast', get: () => L().contrast, set: (v) => (L().contrast = v), id: id('contrast'), def: 0.5 })),
+    el('div', { class: 'row three', title: 'Colorize: lower a channel to tint the layer' }, tintS(0, 'Red'), tintS(1, 'Green'), tintS(2, 'Blue')),
+    slider({ label: 'Blur', get: () => L().blur, set: (v) => (L().blur = v), id: id('blur'), def: 0 }))
+  inspector.append(imgSec)
+
+  const hex = () => '#' + L().ckey.map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('')
+  const setHex = (h: string) => { const n = parseInt(h.slice(1), 16); L().ckey = [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; if (L().ctol < 0.02) L().ctol = 0.3; refreshAll(); uiHooks.commit() }
+  const keyCol = el('input', { type: 'color', class: 'keycol', title: 'Colour to remove' }) as HTMLInputElement
+  keyCol.addEventListener('input', () => setHex(keyCol.value))
+  onRefresh(keyCol, () => { keyCol.value = hex() })
+  const swatch = (h: string, lab: string) => { const b = button(lab, () => setHex(h), undefined, 'small'); b.title = `Key out ${lab.toLowerCase()}`; onRefresh(b, () => b.classList.toggle('on', L().ctol > 0.001 && hex() === h)); return b }
+  const dropper = 'EyeDropper' in window ? button('⌖ Pick', async () => {
+    try { const r = await new (window as any).EyeDropper().open(); setHex(r.sRGBHex) } catch { /* cancelled */ }
+  }, undefined, 'small') : null
+  if (dropper) dropper.title = 'Pick the colour to remove anywhere on screen (e.g. on the layer preview)'
+  inspector.append(section('Keying',
     slider({ label: 'Luma key (black = transparent)', get: () => L().key, set: (v) => (L().key = v), id: id('key'), def: 0 }),
+    el('div', { class: 'row keyrow' }, el('span', { class: 'lbl' }, 'Chroma key'), keyCol, swatch('#00ff00', 'Green'), swatch('#0000ff', 'Blue'), dropper),
+    slider({ label: 'Chroma tolerance (0 = off)', get: () => L().ctol, set: (v) => (L().ctol = v), id: id('ctol'), def: 0 })))
+
+  inspector.append(section('Layer FX',
     paramRow('Pixelate', () => L().lpix, id('pix'), 0),
     paramRow('RGB split', () => L().lrgb, id('rgb'), 0),
     el('div', { class: 'row' }, toggle('Beat strobe', () => L().strobe, (v) => (L().strobe = v), id('strobe')))))
@@ -1164,7 +1305,12 @@ function makeThumb(id: string, blob: Blob) {
 function loadMedia(id: string) {
   const l = L()
   const wasEmpty = !l.gen
-  if (l.gen !== 'media') { setGenerator(l, 'media'); if (wasEmpty) l.blend = 'normal' }
+  if (!wasEmpty) {
+    swapLayer(show.selected, () => { if (l.gen !== 'media') setGenerator(l, 'media'); l.mediaId = id; renderInspector(); renderMediaSet() })
+    toast(`“${mediaNames.get(id)}” → layer ${show.selected + 1}`)
+    return
+  }
+  setGenerator(l, 'media'); l.blend = 'normal'
   l.mediaId = id
   if (wasEmpty) {
     const sideLive = (l.group === 'A' ? show.crossfade : 1 - show.crossfade) < 0.5
@@ -1312,6 +1458,13 @@ function renderModTab() {
     el('p', { class: 'hint' }, 'Click “MIDI learn”, click any fader, button or clip, then move a knob or hit a pad. “sel.*” targets always follow the selected layer.'),
     button('MIDI learn', () => midiBtn.click(), undefined, 'small'),
     button('Clear all MIDI mappings', () => { midi.clear(); showMidiMapped(); toast('MIDI mappings cleared') }, undefined, 'small')))
+  const km = Object.entries(keymap)
+  inspector.append(section('Keyboard mapping',
+    el('p', { class: 'hint' }, 'Click “Key learn”, click any fader, button or clip, then press a key. Your keys win over the built-in ones. A key on a fader switches it between 0 and full.'),
+    (() => { const b = el('button', { class: 'small midi' }, 'Key learn'); b.addEventListener('click', () => keyBtn.click()); onRefresh(b, () => { const on = learnHook.active && learnKind === 'key'; b.classList.toggle('on', on); b.textContent = on ? 'Done learning' : 'Key learn' }); return b })(),
+    km.length ? el('div', { class: 'keylist' }, ...km.map(([k, id]) => el('div', { class: 'keyitem' }, el('b', {}, keyLabel(k)), el('span', {}, niceId(id)),
+      button('✕', () => { delete keymap[k]; localStorage.setItem(KEYMAP, JSON.stringify(keymap)); showMidiMapped(); renderInspector() }, undefined, 'small')))) : el('p', { class: 'hint' }, 'No custom keys yet.'),
+    km.length ? button('Clear all keys', () => { keymap = {}; localStorage.setItem(KEYMAP, '{}'); showMidiMapped(); renderInspector() }, undefined, 'small') : null))
 }
 
 // ---------------------------------------------------------------- MIDI targets
@@ -1335,6 +1488,16 @@ function registerMidiTargets() {
     midi.register(`${n}.solo`, { trigger: () => { l().solo = !l().solo; markDirty() } })
     midi.register(`${n}.random`, { trigger: () => { randomizeLayer(l()); if (l().opacity === 0) l().opacity = 1; renderInspector(); markDirty() } })
     midi.register(`${n}.select`, { trigger: () => { show.selected = i; renderInspector(); highlightSel() } })
+    const setL = (k: string, f: (v: number) => void) => midi.register(`${n}.${k}`, { set: (v) => { f(v); markDirty() } })
+    setL('sat', (v) => (l().sat = v)); setL('x', (v) => (l().x = v)); setL('y', (v) => (l().y = v))
+    setL('bright', (v) => (l().bright = v)); setL('contrast', (v) => (l().contrast = v)); setL('blur', (v) => (l().blur = v))
+    setL('tintr', (v) => (l().tint[0] = v)); setL('tintg', (v) => (l().tint[1] = v)); setL('tintb', (v) => (l().tint[2] = v))
+    setL('ctol', (v) => (l().ctol = v)); setL('vrate', (v) => { l().vid.rate = v; l().vid.bars = 0 })
+    setL('vin', (v) => (l().vid.a = Math.min(v, l().vid.b - 0.01))); setL('vout', (v) => (l().vid.b = Math.max(v, l().vid.a + 0.01)))
+    midi.register(`${n}.invert`, { trigger: () => { l().invert = !l().invert; markDirty() } })
+    midi.register(`${n}.vrev`, { trigger: () => { l().vid.rev = !l().vid.rev; markDirty() } })
+    midi.register(`${n}.vrestart`, { trigger: () => restartVideo(i) })
+    for (const m of ['loop', 'ping', 'once'] as const) midi.register(`${n}.vmode.${m}`, { trigger: () => { l().vid.mode = m; markDirty() } })
   }
   for (let k = 0; k < 4; k++) num(`sel.p${k + 1}`, () => L().p[k])
   midi.register('crossfade', { set: (v) => { show.crossfade = v; markDirty() } })
@@ -1371,7 +1534,16 @@ function registerMidiTargets() {
 // ---------------------------------------------------------------- keyboard
 document.addEventListener('keydown', (e) => {
   const t = e.target as HTMLElement
+  if (keyLearning) {
+    if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return
+    e.preventDefault(); e.stopPropagation(); keyLearned(e); return
+  }
   if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT') return
+  if (learnHook.active) {
+    if (e.key === 'Escape') { if (learnKind === 'key') setKeyLearn(false); else midiBtn.click() }
+    return
+  }
+  if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !document.getElementById('help')!.classList.contains('open') && fireKey(e)) return
   const k = e.key.toLowerCase()
   if ((e.metaKey || e.ctrlKey) && (k === 'z' || k === 'y')) {
     e.preventDefault()
@@ -1479,9 +1651,11 @@ function tick(renderPreview: boolean) {
   const vids = stepVideos(dt)
   const frame = buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, true, vids)
   const cue = show.scene.layers.some((l) => l.solo && l.gen)
+  const cueFrame = cue ? buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, false, vids) : frame
+  stepDips(dt, cue ? [frame, cueFrame] : [frame])
   lastFrame = frame
   link.send({ type: 'frame', frame })
-  if (renderPreview && previewScale > 0) engine.render(cue ? buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, false, vids) : frame)
+  if (renderPreview && previewScale > 0) engine.render(cueFrame)
 
   // output videos follow the playhead carried in each frame (vt / vr)
   if (now - lastPersist > 2000) { lastPersist = now; persist() }
@@ -1497,7 +1671,7 @@ function tick(renderPreview: boolean) {
     }
     if (uiDirty) { uiDirty = false; refreshAll() }
     autoCountdown.textContent = show.autopilot.on ? `next change in ${Math.max(1, show.autopilot.bars - (Math.floor(clock.beats / 4) - lastAutoBar))} bar(s)` : ''
-    stateBanner.textContent = show.blackout ? 'BLACKOUT — click BLACKOUT again (or the B key) to bring visuals back'
+    stateBanner.textContent = show.blackout ? `BLACKOUT — click BLACKOUT again (or the ${keyFor('blackout') ? keyLabel(keyFor('blackout')!) : 'B'} key) to bring visuals back`
       : show.freeze ? 'FROZEN — press Z (or FREEZE) to unfreeze'
       : cue ? 'SOLO = CUE: this monitor shows only the soloed layer(s). The audience still sees the normal mix.' : ''
     stateBanner.className = show.blackout ? 'on blackout' : show.freeze ? 'on' : cue ? 'on cue' : ''
