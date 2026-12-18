@@ -14,6 +14,7 @@ export interface GenInfo {
 export const MEDIA_GENS: GenInfo[] = [
   { id: 'media', name: 'Media (video/image)', cat: 'media', params: ['Zoom', 'Luma key', 'Contrast', 'Bass zoom'], defaults: [0.0, 0.0, 0.5, 0.2] },
   { id: 'webcam', name: 'Webcam', cat: 'media', params: ['Zoom', 'Luma key', 'Contrast', 'Bass zoom'], defaults: [0.0, 0.0, 0.5, 0.2] },
+  { id: 'isf', name: 'ISF shader', cat: 'media', params: ['P1', 'P2', 'P3', 'P4'], defaults: [0.5, 0.5, 0.5, 0.5] },
   { id: 'code', name: 'Live GLSL', cat: 'media', params: ['P1', 'P2', 'P3', 'P4'], defaults: [0.5, 0.5, 0.5, 0.5] },
   { id: 'text', name: 'Text', cat: 'media', params: ['Size', 'Beat bounce', 'Scroll', 'Wave'], defaults: [0.5, 0.4, 0.0, 0.0] }
 ]

@@ -25,6 +25,7 @@ export interface LayerState {
   mediaId: string // for media generators
   text: string // for text generator
   code: string // GLSL body for the live-code generator
+  isf: string // ISF shader source for the ISF generator
   opacity: number
   blend: BlendMode
   group: 'A' | 'B'
