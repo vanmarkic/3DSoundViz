@@ -25,6 +25,8 @@ export class LiveLink {
   /** slot index → track (by name) */
   slots: (LiveTrack | null)[] = Array(LIVE_SLOTS).fill(null)
   private names: string[] = []
+  /** device id → displayed name (unique) */
+  private idName = new Map<string, string>()
   private ws: WebSocket | null = null
   private retry = 0
   private lastNow = 0
@@ -58,6 +60,7 @@ export class LiveLink {
   /** Forget the track → slot assignment (slots fill again in order of arrival). */
   clearSlots() {
     this.names = []
+    this.idName.clear()
     this.slots = Array(LIVE_SLOTS).fill(null)
     this.save()
   }
@@ -86,10 +89,29 @@ export class LiveLink {
 
   private onMsg(data: unknown) {
     if (typeof data !== 'string') return
-    let m: { name?: string; v?: number[] }
+    let m: { id?: string; name?: string; v?: number[] }
     try { m = JSON.parse(data) } catch { return }
     if (!m || !Array.isArray(m.v) || m.v.length < 7) return
-    const name = String(m.name || 'Track').slice(0, 32)
+    // one device = one id; tracks with the same (or no) name stay separate
+    const dev = String(m.id || '')
+    let name = this.idName.get(dev)
+    if (!name) {
+      const base = String(m.name || 'Track').slice(0, 32)
+      const taken = new Set(this.idName.values())
+      name = base; let k = 2
+      while (taken.has(name)) name = `${base} ${k++}`
+      this.idName.set(dev, name)
+    } else if (m.name && m.name !== 'Track' && !name.startsWith(String(m.name))) {
+      // the track got its name (or was renamed): move this device to the new name
+      const base = String(m.name).slice(0, 32)
+      const taken = new Set([...this.idName.entries()].filter(([d]) => d !== dev).map(([, n]) => n))
+      let nn = base, k = 2
+      while (taken.has(nn)) nn = `${base} ${k++}`
+      const old = this.names.indexOf(name)
+      if (old >= 0 && !this.names.includes(nn)) { this.names[old] = nn; if (this.slots[old]) this.slots[old]!.name = nn; this.save() }
+      this.idName.set(dev, nn)
+      name = nn
+    }
     let i = this.names.indexOf(name)
     if (i < 0) {
       i = this.names.length < LIVE_SLOTS ? this.names.length : this.names.findIndex((n, k) => !this.slots[k] || performance.now() - this.slots[k]!.seen > 10000)

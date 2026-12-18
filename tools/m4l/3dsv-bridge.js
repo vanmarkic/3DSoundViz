@@ -14,6 +14,7 @@ try { max = require('max-api') } catch { /* outside Max */ }
 const WS_PORT = 7401, UDP_PORT = 7400, HOST = '127.0.0.1'
 const id = crypto.randomBytes(4).toString('hex')
 let name = 'Track'
+let lastAsk = 0
 let leader = false
 let server = null
 let udpIn = null
@@ -72,6 +73,7 @@ function tryLead() {
 
 function send(v) {
   const msg = JSON.stringify({ id, name, v })
+  if (name === 'Track' && max && Date.now() - lastAsk > 3000) { lastAsk = Date.now(); max.outlet('ready') } // still no name: ask again
   if (leader) broadcast(msg)
   else udpOut.send(msg, UDP_PORT, HOST, () => {})
 }
@@ -82,6 +84,8 @@ setInterval(() => { if (!leader) { tryLead(); if (!leader) status('sending to th
 if (max) {
   max.addHandler('frame', (...v) => send(v.map((x) => Math.round(Number(x) * 1e5) / 1e5)))
   max.addHandler('name', (...w) => { name = w.join(' ').replace(/^"|"$/g, '') || 'Track' })
+  // the device reads the track name when it loads, usually before Node is up: ask again once running
+  for (const ms of [200, 1500, 5000]) setTimeout(() => max.outlet('ready'), ms)
 } else if (process.argv.includes('--demo')) {
   name = process.argv[process.argv.indexOf('--demo') + 1] || 'Demo'
   let t = 0
