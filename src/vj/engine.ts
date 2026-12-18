@@ -208,6 +208,7 @@ export class Engine {
   private quad: THREE.Mesh
   private layerRT: THREE.WebGLRenderTarget[] = []
   private compRT: THREE.WebGLRenderTarget
+  private nextRT: THREE.WebGLRenderTarget // off-air group preview (control room)
   private fbRT: THREE.WebGLRenderTarget[]
   private fbIndex = 0
   private genMats = new Map<string, THREE.ShaderMaterial>()
@@ -269,6 +270,7 @@ export class Engine {
     const rtOpts = { depthBuffer: true, stencilBuffer: false, type: THREE.UnsignedByteType }
     for (let i = 0; i < LAYER_COUNT; i++) this.layerRT.push(new THREE.WebGLRenderTarget(this.w, this.h, rtOpts))
     this.compRT = new THREE.WebGLRenderTarget(this.w, this.h, { depthBuffer: false })
+    this.nextRT = new THREE.WebGLRenderTarget(this.w, this.h, { depthBuffer: false })
     this.fbRT = [0, 1].map(() => new THREE.WebGLRenderTarget(this.w, this.h, { depthBuffer: false }))
 
     const uniforms: Record<string, THREE.IUniform> = { uAspect: { value: 16 / 9 } }
@@ -327,12 +329,13 @@ export class Engine {
     this.h = Math.max(16, Math.round(prog.h * dpr * scale))
     this.aspect = prog.w / prog.h
     for (const rt of [...this.layerRT, this.compRT, ...this.fbRT]) rt.setSize(this.w, this.h)
+    this.nextRT.setSize(Math.max(16, this.w >> 2), Math.max(16, this.h >> 2))
   }
 
   /** In thumbnail mode the program monitor sits on top and six layer monitors below it. */
   programRect() {
     if (!this.opts.thumbs) return { x: 0, y: 0, w: this.cssW, h: this.cssH }
-    const thumbH = this.cssW / LAYER_COUNT / (16 / 9)
+    const thumbH = this.cssW / (LAYER_COUNT + 1) / (16 / 9)
     return { x: 0, y: thumbH + 4, w: this.cssW, h: Math.max(1, this.cssH - thumbH - 4) }
   }
 
@@ -635,6 +638,15 @@ export class Engine {
         cu[`uF${i}`].value.set(lf[0], lf[1], lf[2], lf[3])
       })
       this.drawQuad(this.compMat, this.compRT)
+      if (this.opts.thumbs) {
+        // what the audience would see if the crossfader went to the other side (no master FX)
+        const off = f.crossfade < 0.5 ? 1 : 0
+        f.layers.forEach((l, i) => {
+          const a = l.on && l.gen && l.group === off ? l.alpha : 0
+          cu[`uM${i}`].value.x = a
+        })
+        this.drawQuad(this.compMat, this.nextRT)
+      }
 
       const fx = f.fx
       const prev = this.fbRT[this.fbIndex]
@@ -680,12 +692,13 @@ export class Engine {
     r.render(this.quadScene, this.cam)
 
     if (this.opts.thumbs) {
-      const tw = this.cssW / LAYER_COUNT
+      const tw = this.cssW / (LAYER_COUNT + 1)
       const th = prog.y - 4
-      for (let i = 0; i < LAYER_COUNT; i++) {
+      for (let i = 0; i <= LAYER_COUNT; i++) {
         r.setViewport(i * tw + 1, H - th, tw - 2, th)
         const l = f.layers[i]
-        this.copyMat.uniforms.uSrc.value = l && l.gen && l.on && l.alpha > 0.001 ? this.layerRT[i].texture : null
+        if (i === LAYER_COUNT) this.copyMat.uniforms.uSrc.value = this.nextRT.texture
+        else this.copyMat.uniforms.uSrc.value = l && l.gen && l.on && l.alpha > 0.001 ? this.layerRT[i].texture : null
         if (!this.copyMat.uniforms.uSrc.value) continue
         this.quad.material = this.copyMat
         r.render(this.quadScene, this.cam)

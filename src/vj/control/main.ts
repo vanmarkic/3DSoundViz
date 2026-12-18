@@ -6,7 +6,7 @@ import { Link, type Msg } from '../sync'
 import { Midi } from '../midi'
 import { putMedia, deleteMedia, allMedia } from '../store'
 import { DEFAULT_CODE, GENERATORS, genById } from '../gen'
-import { parseIsf, isfNorm, ISF_EXAMPLE } from '../isf'
+import { parseIsf, isfNorm, isfValue, ISF_EXAMPLE } from '../isf'
 import {
   buildFrame, clone, defaultShow, lerpInto, randomizeLayer, randomizeScene, loadShow, makeLayer, normalizeShow, saveShow, setGenerator, speedRate,
   type ModInputs
@@ -68,8 +68,8 @@ const stateBanner = document.getElementById('state-banner')!
 function layout() {
   // fit the monitor so master + clip bank stay visible under it
   const availH = Math.max(240, window.innerHeight * (document.body.classList.contains('perform') ? 0.5 : 0.55))
-  const w = Math.min(leftCol.clientWidth - 16, (availH - 4) / (1 / outAspect + 1 / (LAYER_COUNT * 16 / 9)))
-  const thumbH = w / LAYER_COUNT / (16 / 9)
+  const w = Math.min(leftCol.clientWidth - 16, (availH - 4) / (1 / outAspect + 1 / ((LAYER_COUNT + 1) * 16 / 9)))
+  const thumbH = w / (LAYER_COUNT + 1) / (16 / 9)
   const h = Math.round(w / outAspect + thumbH + 4)
   monitor.style.width = `${w}px`
   ;(monitor.parentElement as HTMLElement).style.width = `${w}px`
@@ -120,7 +120,7 @@ async function detectScreens(): Promise<any[]> {
     d.addEventListener?.('screenschange', () => { screens = d.screens; renderScreens() })
     return screens
   } catch (e: any) {
-    toast('Screen list not allowed. Click the icon left of the address bar → allow “Window management”, then retry. Or: Open output, drag it to the projector, double-click it.')
+    toast('Screen list refused by the browser. No problem: click Open output, drag the new window onto the projector, then click it once to go fullscreen.')
     return []
   }
 }
@@ -229,7 +229,7 @@ showFile.addEventListener('change', async () => {
 const modeBtn = el('button', { class: 'mode', title: 'Switch between Edit (everything) and Perform (only what you need live). Key: `' })
 function setPerform(on: boolean) {
   document.body.classList.toggle('perform', on)
-  modeBtn.textContent = on ? '● PERFORM  (switch to Edit)' : '✎ EDIT  (switch to Perform)'
+  modeBtn.innerHTML = on ? '<span class="dim">Edit</span> | <b>● Perform</b>' : '<b>✎ Edit</b> | <span class="dim">Perform</span>'
   modeBtn.classList.toggle('on', on)
   localStorage.setItem('vj3d.perform', on ? '1' : '0')
   requestAnimationFrame(layout)
@@ -249,7 +249,7 @@ top.append(
         else if (!outInfo.fullscreen) toast('The browser needs one click on the output window itself: double-click it (or press F there) to go fullscreen.')
       }, 1300)
     }),
-    button('Identify', () => link.send({ type: 'cmd', cmd: 'identify' }), undefined, 'edit-only'),
+    button('Identify', () => { link.send({ type: 'cmd', cmd: 'identify' }); toast(outInfo ? 'The output window shows “OUTPUT” for 2 s: look at the projector.' : 'No output window open.') }, undefined, 'edit-only'),
     button('Close', () => link.send({ type: 'cmd', cmd: 'close' }), undefined, 'edit-only'),
     select([{ v: 1, l: 'Out 100%' }, { v: 0.75, l: 'Out 75%' }, { v: 0.5, l: 'Out 50%' }], () => show.outScale,
       (v) => { show.outScale = v; link.send({ type: 'scale', scale: v }) }, 'edit-only'),
@@ -285,30 +285,33 @@ const master = document.getElementById('master')!
 const xfader = slider({ label: 'Crossfader  A ◀ ▶ B', get: () => show.crossfade, set: (v) => (show.crossfade = v), id: 'crossfade', def: 0.5, fmt: (v) => (v < 0.02 ? 'A' : v > 0.98 ? 'B' : `${Math.round(v * 100)}`), cls: 'xfader' })
 master.append(
   el('div', { class: 'row' },
-    button('A', () => { show.crossfade = 0; refreshAll() }, 'xf.a', 'ab'),
+    button('A', () => fadeTo(0), 'xf.a', 'ab'),
     xfader,
-    button('B', () => { show.crossfade = 1; refreshAll() }, 'xf.b', 'ab')),
+    button('B', () => fadeTo(1), 'xf.b', 'ab')),
   el('div', { class: 'row' },
     slider({ label: 'Master', get: () => show.master, set: (v) => (show.master = v), id: 'master', def: 1 }),
+    slider({ label: 'Global speed (calm ◀ ▶ wild)', get: () => show.masterSpeed ?? 0.5, set: (v) => (show.masterSpeed = v), id: 'speed', def: 0.5, fmt: (v) => `${speedRate(v).toFixed(2)}×` }),
     toggle('BLACKOUT', () => show.blackout, (v) => (show.blackout = v), 'blackout', 'danger'),
     toggle('FREEZE', () => show.freeze, (v) => (show.freeze = v), 'freeze'),
     toggle('STROBE', () => show.scene.fx.strobe, (v) => (show.scene.fx.strobe = v), 'strobe'),
-    select([{ v: 0.25, l: '1/4' }, { v: 0.5, l: '1/2' }, { v: 1, l: '1' }, { v: 2, l: '2' }], () => show.scene.fx.strobeDiv, (v) => (show.scene.fx.strobeDiv = v)),
-    select([{ v: 1, l: 'Preview HQ' }, { v: 0.75, l: 'Preview 75%' }, { v: 0.5, l: 'Preview 50%' }, { v: 0, l: 'Preview off' }], () => previewScale,
+    select([{ v: 0.25, l: 'strobe ¼ beat' }, { v: 0.5, l: 'strobe ½ beat' }, { v: 1, l: 'strobe 1 beat' }, { v: 2, l: 'strobe 2 beats' }], () => show.scene.fx.strobeDiv, (v) => (show.scene.fx.strobeDiv = v)),
+    select([{ v: 1, l: 'Monitor quality HQ' }, { v: 0.75, l: 'Monitor quality 75%' }, { v: 0.5, l: 'Monitor quality 50%' }, { v: 0, l: 'Monitor off' }], () => previewScale,
       (v) => { previewScale = v; localStorage.setItem('vj3d.preview', String(v)); layout() }))
 )
 
 const clipsEl = document.getElementById('clips')!
 const CLIP_KEYS = 'qwertyuiasdfghjk'
+const autoCountdown = el('span', { class: 'countdown' })
 function renderClips() {
   clipsEl.innerHTML = ''
   clipsEl.append(el('div', { class: 'clips-head' },
-    el('span', {}, 'Clip bank — click: recall · shift-click: store · alt-click: clear'),
+    el('span', {}, 'Clips — empty pad: click to store · full pad: click to recall, shift-click to overwrite, alt-click to clear'),
     el('span', { class: 'trans' }, slider({ label: 'Fade', get: () => show.transition / 8, set: (v) => (show.transition = v * 8), fmt: (v) => `${(v * 8).toFixed(1)}s`, def: 0, cls: 'mini', id: 'transition' }))),
     el('div', { class: 'row auto-row' },
       el('span', { class: 'lbl' }, 'Launch'),
       select([{ v: 0, l: 'now' }, { v: 1, l: 'next beat' }, { v: 4, l: 'next bar' }], () => show.quantize, (v) => (show.quantize = v)),
       toggle('AUTOPILOT', () => show.autopilot.on, (v) => { show.autopilot.on = v; lastAutoBar = Math.floor(clock.beats / 4) }, 'autopilot', 'auto'),
+      autoCountdown,
       el('span', { class: 'lbl' }, 'every'),
       select([2, 4, 8, 16, 32].map((b) => ({ v: b, l: `${b} bars` })), () => show.autopilot.bars, (v) => (show.autopilot.bars = v)),
       select([{ v: 'random', l: 'random looks' }, { v: 'clips', l: 'stored clips' }] as const, () => show.autopilot.mode, (v) => (show.autopilot.mode = v)),
@@ -343,12 +346,18 @@ function markPending() {
 const offAir = (): 'A' | 'B' => (show.crossfade < 0.5 ? 'B' : 'A')
 
 /** Build a random look on the off-air group, then (optionally) crossfade to it over `beats`. */
+/** Crossfade to a side over the clip Fade time (or 1 beat when Fade is 0). Shift-click/double press = cut. */
+function fadeTo(to: number) {
+  const secs = show.transition > 0.05 ? show.transition : 60 / clock.bpm
+  xfAnim = { from: show.crossfade, to, b0: clock.beats, beats: (secs * clock.bpm) / 60 }
+}
+
 function randomLook(fade: boolean, beats = 4) {
   const g = offAir()
   randomizeScene(show.scene, g)
   rebuildAll(false)
   if (fade) xfAnim = { from: show.crossfade, to: g === 'B' ? 1 : 0, b0: clock.beats, beats }
-  else toast(`New random look on group ${g} (off air). Crossfade to show it.`)
+  else toast(`New look prepared on side ${g} (off air): check it in the NEXT monitor, then press ${g} to fade it in.`)
 }
 
 function grabThumb(): string | null {
@@ -426,7 +435,7 @@ function renderMixer() {
       if ((e.target as HTMLElement).closest('button, select')) return
       if (show.selected !== i) { show.selected = i; renderInspector(); highlightSel() }
     })
-    onRefresh(strip, () => strip.classList.toggle('empty', !l().gen))
+    onRefresh(strip, () => { strip.classList.toggle('empty', !l().gen); strip.classList.toggle('muted', l().mute); strip.dataset.group = l().group })
     mixer.append(strip)
   })
   highlightSel()
@@ -435,7 +444,7 @@ function renderQuickFx() {
   const q = document.getElementById('quickfx')!
   q.innerHTML = ''
   const fx = () => show.scene.fx
-  q.append(el('h4', {}, 'Quick FX (full list in Master FX)'),
+  q.append(el('h4', {}, 'Quick FX (all FX: Master FX tab in Edit mode)'),
     slider({ label: 'Trails', get: () => fx().feedback.v, set: (v) => (fx().feedback.v = v), id: 'fx.feedback', def: 0 }),
     slider({ label: 'Kaleido', get: () => fx().kaleido.v, set: (v) => (fx().kaleido.v = v), id: 'fx.kaleido', def: 0 }),
     slider({ label: 'RGB split', get: () => fx().rgb.v, set: (v) => (fx().rgb.v = v), id: 'fx.rgb', def: 0 }),
@@ -455,6 +464,11 @@ function highlightSel() {
 
 // thumbnail labels (click to select layer)
 const thumbLabels = document.getElementById('thumb-labels')!
+{
+  const s = el('span', { class: 'next', title: 'Off-air side: what the crossfader would bring on screen' }, 'OFF-AIR')
+  onRefresh(s, () => (s.textContent = `NEXT · ${show.crossfade < 0.5 ? 'B' : 'A'}`))
+  queueMicrotask(() => thumbLabels.append(s))
+}
 for (let i = 0; i < LAYER_COUNT; i++) {
   const s = el('span', {}, String(i + 1))
   s.addEventListener('click', () => { show.selected = i; renderInspector(); highlightSel() })
@@ -519,7 +533,14 @@ function renderLayerTab() {
     show.scene.layers[i] = makeLayer('', grp)
     renderInspector(); refreshAll()
   }, undefined, 'small')))
-  inspector.append(section(`Layer ${i + 1} — generator`, lib))
+  const onAir = el('span', { class: 'onair' })
+  onRefresh(onAir, () => {
+    const lf = lastFrame?.layers[i]
+    const live = !!lf && lf.opacity > 0.01 && !show.blackout
+    onAir.textContent = live ? '● ON AIR — changes are seen by the audience' : '○ off air'
+    onAir.classList.toggle('live', live)
+  })
+  inspector.append(section(`Layer ${i + 1} — generator`, onAir, lib))
 
   const g = genById(l.gen)
   if (!g) return
@@ -596,7 +617,8 @@ function renderLayerTab() {
     names = info.mapped.map((x) => x.LABEL || x.NAME)
   }
   names.forEach((name, k) => {
-    const row = paramRow(name, () => L().p[k], id(`p${k + 1}`), g.defaults[k])
+    const isfIn = g.id === 'isf' ? parseIsf(L().isf).mapped[k] : null
+    const row = paramRow(name, () => L().p[k], id(`p${k + 1}`), g.defaults[k], isfIn ? (v) => { const x = isfValue(isfIn, v); return typeof x === 'boolean' ? (x ? 'on' : 'off') : Number.isInteger(x) ? String(x) : x.toFixed(2) } : undefined)
     liveRows.push({ row, idx: k })
     params.append(row)
   })
@@ -744,9 +766,10 @@ function registerMidiTargets() {
   }
   for (let k = 0; k < 4; k++) num(`sel.p${k + 1}`, () => L().p[k])
   midi.register('crossfade', { set: (v) => { show.crossfade = v; markDirty() } })
+  midi.register('speed', { set: (v) => { show.masterSpeed = v; markDirty() } })
   midi.register('master', { set: (v) => { show.master = v; markDirty() } })
-  midi.register('xf.a', { trigger: () => { show.crossfade = 0; markDirty() } })
-  midi.register('xf.b', { trigger: () => { show.crossfade = 1; markDirty() } })
+  midi.register('xf.a', { trigger: () => fadeTo(0) })
+  midi.register('xf.b', { trigger: () => fadeTo(1) })
   midi.register('blackout', { trigger: () => { show.blackout = !show.blackout; markDirty() } })
   midi.register('freeze', { trigger: () => { show.freeze = !show.freeze; markDirty() } })
   midi.register('strobe', { trigger: () => { show.scene.fx.strobe = !show.scene.fx.strobe; markDirty() } })
@@ -855,7 +878,7 @@ function tick(renderPreview: boolean) {
     level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high,
     beat: clock.pulse, lfo1: clock.lfo(show.lfo[0], 1), lfo2: clock.lfo(show.lfo[1], 2), random: randVal
   }
-  show.scene.layers.forEach((l, i) => (layerTimes[i] += dt * speedRate(l.speed)))
+  show.scene.layers.forEach((l, i) => (layerTimes[i] += dt * speedRate(l.speed) * speedRate(show.masterSpeed ?? 0.5)))
   const frame = buildFrame(show, mods, clock, now / 1000, layerTimes,
     { level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high }, audio.fft)
   lastFrame = frame
@@ -882,7 +905,8 @@ function tick(renderPreview: boolean) {
       r.row.setLive(p.mod.src !== 'none' ? lf.p[r.idx] : null)
     }
     if (uiDirty) { uiDirty = false; refreshAll() }
-    stateBanner.textContent = show.blackout ? 'BLACKOUT — press B to bring visuals back' : show.freeze ? 'FROZEN — press Z to unfreeze' : ''
+    autoCountdown.textContent = show.autopilot.on ? `next change in ${Math.max(1, show.autopilot.bars - (Math.floor(clock.beats / 4) - lastAutoBar))} bar(s)` : ''
+    stateBanner.textContent = show.blackout ? 'BLACKOUT — click BLACKOUT again (or the B key) to bring visuals back' : show.freeze ? 'FROZEN — press Z to unfreeze' : ''
     stateBanner.className = show.blackout ? 'on blackout' : show.freeze ? 'on' : ''
     fpsFrames++
     if (now - fpsT > 1000) {

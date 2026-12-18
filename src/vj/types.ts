@@ -99,6 +99,7 @@ export interface ShowState {
   quantize: number // launch clips on the next 0 (now), 1 (beat) or 4 (bar) beats
   autopilot: { on: boolean; bars: number; mode: 'clips' | 'random' }
   outScale: number // output resolution scale
+  masterSpeed?: number // global time multiplier knob (0.5 = 1x)
 }
 
 /** Audio analysis snapshot (0..1). */
