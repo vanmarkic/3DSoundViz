@@ -39,7 +39,7 @@ export interface LayerState {
   rot: Param
   x: number
   y: number
-  mirror: 0 | 1 | 2 | 3 // none, h, v, both
+  mirror: number // 0 none · 1-3 fold (h, v, both) · 4-6 flip (h, v, both)
   invert: boolean
   // per-layer effects
   lpix: Param
@@ -82,6 +82,7 @@ export interface ClipSlot {
   name: string
   scene: Scene | null
   thumb: string | null // data url
+  xf?: number // crossfader position when stored
 }
 
 export interface ShowState {

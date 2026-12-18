@@ -36,6 +36,8 @@ let xfAnim: { from: number; to: number; b0: number; beats: number } | null = nul
 let lastAutoBar = -1
 let lastAutoClip = -1
 let transition: { from: Scene; to: Scene; t0: number; dur: number } | null = null
+let lastStripT = 0
+const progLabel = document.querySelector('.prog-label') as HTMLElement
 
 const L = () => show.scene.layers[show.selected]
 const markDirty = () => (uiDirty = true)
@@ -228,7 +230,17 @@ devSel.addEventListener('change', () => setAudio('mic', devSel.value))
 
 const meters = el('canvas', { class: 'meters', width: 72, height: 24 }) as HTMLCanvasElement
 const bpmVal = el('input', { class: 'bpm', type: 'number', min: 40, max: 220, step: 0.1 }) as HTMLInputElement
-bpmVal.addEventListener('change', () => { clock.setBpm(parseFloat(bpmVal.value) || 120); clock.autoBpm = false; refreshAll() })
+bpmVal.addEventListener('change', () => {
+  clock.setBpm(parseFloat(bpmVal.value) || 120)
+  if (clock.autoBpm) toast('Auto BPM turned off: you set the tempo by hand.')
+  clock.autoBpm = false; refreshAll()
+})
+bpmVal.title = 'Tempo. Type a value, scroll to nudge (Shift = 0.1), or tap the TAP button / Space bar'
+bpmVal.addEventListener('wheel', (e) => {
+  e.preventDefault()
+  clock.setBpm(Math.max(40, Math.min(220, clock.bpm - Math.sign(e.deltaY) * (e.shiftKey ? 0.1 : 1))))
+  clock.autoBpm = false; bpmVal.blur(); refreshAll()
+}, { passive: false })
 onRefresh(bpmVal, () => { if (document.activeElement !== bpmVal) bpmVal.value = clock.bpm.toFixed(1) })
 const beatLed = el('span', { class: 'led' })
 const midiBtn = el('button', { class: 'midi' }, 'MIDI learn')
@@ -396,8 +408,10 @@ top.append(
       button('Save show to a file', () => {
         persist()
         const blob = new Blob([JSON.stringify(show, null, 1)], { type: 'application/json' })
-        const a = el('a', { href: URL.createObjectURL(blob), download: `vj-show-${new Date().toISOString().slice(0, 10)}.json` })
+        const name = `vj-show-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`
+        const a = el('a', { href: URL.createObjectURL(blob), download: name })
         a.click()
+        toast(`Show saved as “${name}” in your Downloads folder.`)
       }),
       button('Load show…', () => showFile.click()), showFile,
       newShowBtn,
@@ -416,12 +430,25 @@ undoBtns.forEach((b) => b.classList.add('icon'))
 
 // ---------------------------------------------------------------- master + clips (left column)
 const master = document.getElementById('master')!
-const xfader = slider({ label: 'Crossfader  A ◀ ▶ B', get: () => show.crossfade, set: (v) => (show.crossfade = v), id: 'crossfade', def: 0.5, fmt: (v) => (v < 0.02 ? 'A' : v > 0.98 ? 'B' : `${Math.round(v * 100)}`), cls: 'xfader' })
+const xfader = slider({ label: 'Crossfader', get: () => show.crossfade, set: (v) => (show.crossfade = v), id: 'crossfade', def: 0.5, fmt: () => '', cls: 'xfader', abs: true })
+xfader.querySelector('.track')!.setAttribute('title', 'Crossfader: left = side A layers, right = side B layers. In the middle BOTH sides are at full strength (like Modul8), so the layers higher in the mixer (B: 4–6) cover the ones below. Drag, click, ← / →, or double-click for the middle.')
+const xfA = el('div', { class: 'xf-lvl a' }, el('i'), el('span'))
+const xfB = el('div', { class: 'xf-lvl b' }, el('i'), el('span'))
+function xfLevels() {
+  const wA = Math.min(1, 2 * (1 - show.crossfade)), wB = Math.min(1, 2 * show.crossfade)
+  ;(xfA.firstChild as HTMLElement).style.height = `${wA * 100}%`
+  ;(xfB.firstChild as HTMLElement).style.height = `${wB * 100}%`
+  ;(xfA.lastChild as HTMLElement).textContent = `${Math.round(wA * 100)}`
+  ;(xfB.lastChild as HTMLElement).textContent = `${Math.round(wB * 100)}`
+  xfA.title = `Side A strength: ${Math.round(wA * 100)}%`; xfB.title = `Side B strength: ${Math.round(wB * 100)}%`
+}
 master.append(
   el('div', { class: 'row' },
-    kbd(button('A', () => fadeTo(0), 'xf.a', 'ab'), '←'),
+    xfA,
+    kbd(button('A', () => fadeTo(0), 'xf.a', 'ab a'), '←'),
     xfader,
-    kbd(button('B', () => fadeTo(1), 'xf.b', 'ab'), '→')),
+    kbd(button('B', () => fadeTo(1), 'xf.b', 'ab b'), '→'),
+    xfB),
   el('div', { class: 'row' },
     slider({ label: 'Master', get: () => show.master, set: (v) => (show.master = v), id: 'master', def: 1 }),
     slider({ label: 'Speed (all layers)', get: () => show.masterSpeed ?? 0.5, set: (v) => (show.masterSpeed = v), id: 'speed', def: 0.5, fmt: (v) => `${speedRate(v).toFixed(2)}×` }),
@@ -501,7 +528,7 @@ function lookName(): string {
     .sort((a, b) => b.a - a.a)
     .map((x) => genById(x.l.gen)?.name ?? x.l.gen)
   if (!names.length) return 'Black'
-  return names[0] + (names.length > 1 ? ` +${names.length - 1}` : '')
+  return names.slice(0, 2).join(' · ') + (names.length > 2 ? ` +${names.length - 2}` : '')
 }
 
 function markPending() {
@@ -514,7 +541,7 @@ const offAir = (): 'A' | 'B' => (show.crossfade < 0.5 ? 'B' : 'A')
 /** Build a random look on the off-air group, then (optionally) crossfade to it over `beats`. */
 /** Crossfade to a side over the clip Fade time (or 1 beat when Fade is 0). Shift-click/double press = cut. */
 function fadeTo(to: number) {
-  const secs = show.transition > 0.05 ? show.transition : 60 / clock.bpm
+  const secs = show.transition > 0.05 ? show.transition : 240 / clock.bpm
   xfAnim = { from: show.crossfade, to, b0: clock.beats, beats: (secs * clock.bpm) / 60 }
 }
 
@@ -538,7 +565,7 @@ function grabThumb(): string | null {
 }
 
 function storeClip(i: number) {
-  show.clips[i] = { name: lookName(), scene: clone(show.scene), thumb: grabThumb() }
+  show.clips[i] = { name: lookName(), scene: clone(show.scene), thumb: grabThumb(), xf: show.crossfade }
   renderClips()
   toast(`Stored on pad ${CLIP_KEYS[i].toUpperCase()}: “${show.clips[i].name}” (✎ on the pad to rename)`)
   persist()
@@ -552,11 +579,16 @@ function recallClip(i: number, now = false) {
     const q = show.quantize
     pendingClip = { i, at: Math.ceil((clock.beats + 0.001) / q) * q }
     markPending()
+    toast(`Pad ${CLIP_KEYS[i].toUpperCase()} queued: launches on the next ${q === 4 ? 'bar' : 'beat'} (blinking)`)
     return
   }
   pendingClip = null
   markPending()
-  toast(`Clip ${CLIP_KEYS[i].toUpperCase()} recalled`)
+  toast(`Pad ${CLIP_KEYS[i].toUpperCase()} launched: “${c.name}”`)
+  // the look comes back with its crossfader position, so what you stored is what the audience sees
+  if (c.xf !== undefined && Math.abs(c.xf - show.crossfade) > 0.01) {
+    if (show.transition > 0.05) fadeTo(c.xf); else show.crossfade = c.xf
+  }
   const target = clone(c.scene)
   if (show.transition > 0.05) {
     // switch generators now, fade numbers over the transition time
@@ -591,7 +623,7 @@ function renderMixer() {
     const name = el('div', { class: 'gen-name' })
     onRefresh(name, () => { name.textContent = genById(l().gen)?.name ?? '— empty —' })
     const strip = el('div', { class: 'strip' },
-      el('div', { class: 'strip-head' }, el('span', { class: 'num' }, String(i + 1)), name),
+      el('div', { class: 'strip-head' }, el('span', { class: 'num' }, String(i + 1)), name, el('div', { class: 'air' })),
       slider({ label: 'Opacity', get: () => l().opacity, set: (v) => (l().opacity = v), id: `L${i + 1}.opacity`, def: 1, vertical: true }),
       select(BLEND_MODES.map((b) => ({ v: b, l: BLEND_SHORT[b], t: BLEND_LABEL[b] })), () => l().blend, (v) => (l().blend = v), 'blend'),
       el('div', { class: 'btns' },
@@ -601,6 +633,8 @@ function renderMixer() {
     const grpBtn = strip.querySelector('.grp') as HTMLButtonElement
     onRefresh(grpBtn, () => { grpBtn.textContent = l().group; grpBtn.dataset.g = l().group })
     grpBtn.title = 'Crossfader side: A or B (click to switch)'
+    ;(strip.querySelector('.mute') as HTMLElement).title = 'M = mute: hide this layer from the audience'
+    ;(strip.querySelector('.solo') as HTMLElement).title = 'S = cue: show only this layer on your monitor (the audience is not affected)'
     ;(strip.querySelector('.blend') as HTMLElement).title = 'How this layer mixes with the layers under it'
     strip.addEventListener('pointerdown', (e) => {
       if ((e.target as HTMLElement).closest('button, select')) return
@@ -615,7 +649,7 @@ function renderQuickFx() {
   const q = document.getElementById('quickfx')!
   q.innerHTML = ''
   const fx = () => show.scene.fx
-  q.append(el('h4', { title: 'All effects are in the Master FX tab (Edit mode)' }, 'Quick FX'),
+  q.append(el('h4', { title: 'These effects act on the whole output, every layer. More in the Master FX tab (Edit mode).' }, 'Output FX · whole screen'),
     slider({ label: 'Trails', get: () => fx().feedback.v, set: (v) => (fx().feedback.v = v), id: 'fx.feedback', def: 0 }),
     slider({ label: 'Kaleido', get: () => fx().kaleido.v, set: (v) => (fx().kaleido.v = v), id: 'fx.kaleido', def: 0 }),
     slider({ label: 'RGB split', get: () => fx().rgb.v, set: (v) => (fx().rgb.v = v), id: 'fx.rgb', def: 0 }),
@@ -623,9 +657,24 @@ function renderQuickFx() {
     slider({ label: 'Pixelate', get: () => fx().pixel.v, set: (v) => (fx().pixel.v = v), id: 'fx.pixel', def: 0 }),
     slider({ label: 'Hue shift', get: () => fx().hueShift.v, set: (v) => (fx().hueShift.v = v), id: 'fx.hue', def: 0 }),
     el('div', { class: 'row' },
-      toggle('Mirror H', () => (fx().mirror & 1) === 1, (v) => (fx().mirror = ((fx().mirror & 2) | (v ? 1 : 0)) as any), 'fx.mirrorh'),
-      toggle('Mirror V', () => (fx().mirror & 2) === 2, (v) => (fx().mirror = ((fx().mirror & 1) | (v ? 2 : 0)) as any), 'fx.mirrorv'),
+      toggle('Fold ↔', () => (fx().mirror & 1) === 1, (v) => (fx().mirror = ((fx().mirror & 2) | (v ? 1 : 0)) as any), 'fx.mirrorh'),
+      toggle('Fold ↕', () => (fx().mirror & 2) === 2, (v) => (fx().mirror = ((fx().mirror & 1) | (v ? 2 : 0)) as any), 'fx.mirrorv'),
       toggle('Invert', () => fx().invert, (v) => (fx().invert = v), 'fx.invert')))
+}
+
+/** Strip state: what the audience sees right now. */
+function markStrips(f: Frame) {
+  mixer.querySelectorAll('.strip').forEach((st, i) => {
+    const l = show.scene.layers[i]
+    const live = !!l.gen && f.layers[i].opacity > 0.01 && !show.blackout
+    st.classList.toggle('live', live)
+    st.classList.toggle('offair', !!l.gen && !live)
+    const tag = st.querySelector('.air') as HTMLElement
+    if (tag) {
+      tag.textContent = !l.gen ? '' : live ? '● live' : 'off'
+      tag.title = !l.gen ? '' : live ? 'The audience sees this layer' : l.mute ? 'Muted' : l.opacity < 0.01 ? 'Fader at 0' : `Side ${l.group} is faded out by the crossfader`
+    }
+  })
 }
 
 function highlightSel() {
@@ -634,11 +683,10 @@ function highlightSel() {
 }
 
 // thumbnail labels (click to select layer)
+const nextLabel = el('span', { class: 'next', title: 'NEXT: preview of the side the audience does NOT see now. Move the crossfader (or press A / B) to bring it on screen.' }, 'NEXT')
 const thumbLabels = document.getElementById('thumb-labels')!
 {
-  const s = el('span', { class: 'next', title: 'Off-air side: what the crossfader would bring on screen' }, 'OFF-AIR')
-  onRefresh(s, () => (s.textContent = `NEXT · ${show.crossfade < 0.5 ? 'B' : 'A'}`))
-  queueMicrotask(() => thumbLabels.append(s))
+  queueMicrotask(() => thumbLabels.append(nextLabel))
 }
 for (let i = 0; i < LAYER_COUNT; i++) {
   const s = el('span', {}, String(i + 1))
@@ -701,7 +749,9 @@ function renderLayerTab() {
   for (const cat of ['shader', '3d', 'media'] as const) {
     const row = el('div', { class: 'lib-row' }, el('span', { class: 'cat' }, cat === 'shader' ? '2D' : cat === '3d' ? '3D' : 'Media'))
     for (const g of GENERATORS.filter((x) => x.cat === cat)) {
-      const b = el('button', { class: `gen ${l.gen === g.id ? 'on' : ''}` }, g.name)
+      const thumb = g.id === 'media' ? el('span', { class: 'gen-ico' }, '🎞') : g.id === 'webcam' ? el('span', { class: 'gen-ico' }, '📷')
+        : el('img', { src: `gen-thumbs/${g.id}.jpg`, alt: '', loading: 'lazy' })
+      const b = el('button', { class: `gen card ${l.gen === g.id ? 'on' : ''}`, title: g.name }, thumb, el('span', { class: 'gen-name' }, g.name))
       b.addEventListener('click', () => {
         libOpen = false
         const wasEmpty = !L().gen
@@ -709,8 +759,16 @@ function renderLayerTab() {
         if (g.id === 'isf') parseIsf(L().isf).mapped.forEach((inp, k) => { L().p[k].v = isfNorm(inp) })
         // a new layer over visible ones should not hide them
         const below = show.scene.layers.slice(0, show.selected).some((x) => x.gen && !x.mute && x.opacity > 0)
+        const footage = g.id === 'media' || g.id === 'webcam'
         if (wasEmpty && below) {
-          if (g.id === 'text') { L().key = 0.1 } else if (L().blend === 'normal') L().blend = 'screen'
+          if (g.id === 'text') { L().key = 0.1 } else if (!footage && L().blend === 'normal') L().blend = 'screen'
+        }
+        if (wasEmpty) {
+          const sideLive = (L().group === 'A' ? show.crossfade : 1 - show.crossfade) < 0.5
+          if (sideLive && !show.blackout) {
+            L().opacity = 0
+            toast(`Layer ${show.selected + 1} is ready but hidden (fader at 0): raise its fader to show it to the audience.`)
+          } else toast(`Layer ${show.selected + 1} is ready on side ${L().group}, not on screen yet: move the crossfader to ${L().group} to show it. Press S to cue it on the monitor.`)
         }
         renderInspector(); refreshAll()
       })
@@ -718,11 +776,15 @@ function renderLayerTab() {
     }
     lib.append(row)
   }
-  const tools = el('div', { class: 'lib-row' }, button('🎲 Random layer', () => {
+  const tools = el('div', { class: 'tool-row' }, button('🎲 Random layer', () => {
     randomizeLayer(L()); if (L().opacity === 0) L().opacity = 1
     renderInspector(); refreshAll()
   }, `L${i + 1}.random`, 'small'), button('Reset to default', () => {
     resetLook(L()); renderInspector(); refreshAll(); toast('Layer back to its default settings (Ctrl/Cmd + Z to undo)')
+  }, undefined, 'small'), button('Clear modulation', () => {
+    const x = L()
+    for (const p of [...x.p, x.hue, x.scale, x.rot, x.lpix, x.lrgb]) p.mod = { src: 'none', amt: 0 }
+    renderInspector(); refreshAll(); toast('All modulation removed from this layer (Ctrl/Cmd + Z to undo)')
   }, undefined, 'small'), button('Clear layer', () => {
     const grp = L().group
     show.scene.layers[i] = makeLayer('', grp)
@@ -839,11 +901,12 @@ function renderLayerTab() {
     slider({ label: 'Saturation (this layer)', get: () => L().sat, set: (v) => (L().sat = v), id: id('sat'), def: 0.85 })))
 
   inspector.append(section('Position & mirror',
-    slider({ label: 'Position X', get: () => L().x, set: (v) => (L().x = v), id: id('x'), def: 0.5 }),
-    slider({ label: 'Position Y', get: () => L().y, set: (v) => (L().y = v), id: id('y'), def: 0.5 }),
+    el('div', { class: 'row' },
+      slider({ label: 'Position X (← →)', get: () => L().x, set: (v) => (L().x = v), id: id('x'), def: 0.5 }),
+      slider({ label: 'Position Y (↓ ↑)', get: () => L().y, set: (v) => (L().y = v), id: id('y'), def: 0.5 })),
     el('div', { class: 'row' },
       el('span', { class: 'lbl' }, 'Mirror'),
-      select([{ v: 0, l: 'none' }, { v: 1, l: 'horizontal' }, { v: 2, l: 'vertical' }, { v: 3, l: 'both' }], () => L().mirror, (v) => (L().mirror = v as any)),
+      select([{ v: 0, l: 'none' }, { v: 4, l: 'flip ↔' }, { v: 5, l: 'flip ↕' }, { v: 6, l: 'flip both' }, { v: 1, l: 'fold ↔ (symmetric)' }, { v: 2, l: 'fold ↕ (symmetric)' }, { v: 3, l: 'fold both' }], () => L().mirror, (v) => (L().mirror = v)),
       toggle('Invert', () => L().invert, (v) => (L().invert = v), id('invert')))))
 
   inspector.append(section('Layer FX',
@@ -869,7 +932,15 @@ function mediaPool() {
   for (const [id, name] of mediaNames) {
     const item = el('div', { class: `pool-item ${L().mediaId === id ? 'on' : ''}` },
       el('span', {}, name),
-      button('✕', async () => {
+      button('✕', async (ev?: any) => {
+        const del = item.querySelector('button') as HTMLButtonElement
+        const users = show.scene.layers.map((x, k) => (x.mediaId === id ? k + 1 : 0)).filter(Boolean)
+        if (!del.classList.contains('armed')) {
+          del.classList.add('armed'); del.textContent = users.length ? `Delete? used on layer ${users.join(', ')}` : 'Delete?'
+          setTimeout(() => { if (del.isConnected) { del.classList.remove('armed'); del.textContent = '✕' } }, 3000)
+          return
+        }
+        show.scene.layers.forEach((x) => { if (x.mediaId === id) x.mediaId = '' })
         mediaNames.delete(id); mediaBlobs.delete(id); engine.removeMedia(id)
         link.send({ type: 'media-remove', id })
         await deleteMedia(id)
@@ -933,6 +1004,36 @@ function renderFxTab() {
   }, undefined, 'small'))
 }
 
+/** Every parameter driven by a modulation source, as clickable links. */
+function modUsers(src: string) {
+  const out: { label: string; layer: number }[] = []
+  show.scene.layers.forEach((l, i) => {
+    if (!l.gen) return
+    const g = genById(l.gen)
+    l.p.forEach((p, k) => { if (p.mod.src === src) out.push({ label: `L${i + 1} ${g?.params[k] ?? 'P' + (k + 1)}`, layer: i }) })
+    for (const [n, p] of [['Hue', l.hue], ['Scale', l.scale], ['Rotate', l.rot], ['Pixelate', l.lpix], ['RGB split', l.lrgb]] as const)
+      if (p.mod.src === src) out.push({ label: `L${i + 1} ${n}`, layer: i })
+  })
+  const fx = show.scene.fx as any
+  for (const [n, k] of [['Trails', 'feedback'], ['Kaleido', 'kaleido'], ['RGB split', 'rgb'], ['Pixelate', 'pixel'], ['Glitch', 'glitch'], ['Hue shift', 'hueShift']])
+    if (fx[k]?.mod?.src === src) out.push({ label: `Output ${n}`, layer: -1 })
+  return out
+}
+function usedBy(src: string, named = false) {
+  const users = modUsers(src)
+  const box = el('div', { class: 'used-by' }, el('span', { class: 'lbl' }, `${named ? src + ' → ' : 'Used by: '}`))
+  if (!users.length) box.append(el('span', { class: 'hint' }, 'nothing yet (pick it in a parameter’s “mod” menu)'))
+  for (const u of users) {
+    const b = button(u.label, () => {
+      if (u.layer >= 0) { show.selected = u.layer; tab = 'layer' } else tab = 'fx'
+      tabs.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.tab === tab))
+      renderInspector(); highlightSel()
+    }, undefined, 'small chip')
+    box.append(b)
+  }
+  return box
+}
+
 function renderModTab() {
   const shapes = ['sine', 'tri', 'saw', 'square', 'random'] as const
   const beatOpts = [0.25, 0.5, 1, 2, 4, 8, 16, 32].map((b) => ({ v: b, l: b < 1 ? `1/${1 / b} beat` : `${b} beat${b > 1 ? 's' : ''}` }))
@@ -940,12 +1041,16 @@ function renderModTab() {
     inspector.append(section(`LFO ${k + 1}`,
       el('div', { class: 'row' },
         select(shapes.map((s) => ({ v: s, l: s })), () => show.lfo[k].shape, (v) => (show.lfo[k].shape = v)),
-        select(beatOpts, () => show.lfo[k].beats, (v) => (show.lfo[k].beats = v)))))
+        select(beatOpts, () => show.lfo[k].beats, (v) => (show.lfo[k].beats = v))),
+      usedBy(`lfo${k + 1}`)))
   }
+  const others = ['bass', 'mid', 'high', 'level', 'beat', 'random'].map((src) => ({ src, u: modUsers(src) })).filter((x) => x.u.length)
+  if (others.length) inspector.append(section('Other modulation in use', ...others.map((x) => usedBy(x.src, true))))
   inspector.append(section('How modulation works', el('p', { class: 'hint' },
-    'Every parameter with a “—” menu can be driven by audio (level, bass, mid, high), the beat pulse, LFO 1/2 (synced to BPM) or a random value per beat. The small fader sets the amount (−100…+100). The white tick on a fader shows the live value.')))
+    'Every parameter with a “mod: off” menu can be driven by audio (level, bass, mid, high), the beat pulse, LFO 1/2 (synced to BPM) or a random value per beat. The small fader sets the amount (−100…+100). The white tick on a fader shows the live value.')))
   inspector.append(section('MIDI',
     el('p', { class: 'hint' }, 'Click “MIDI learn”, click any fader, button or clip, then move a knob or hit a pad. “sel.*” targets always follow the selected layer.'),
+    button('MIDI learn', () => midiBtn.click(), undefined, 'small'),
     button('Clear all MIDI mappings', () => { midi.clear(); showMidiMapped(); toast('MIDI mappings cleared') }, undefined, 'small')))
 }
 
@@ -1093,11 +1198,13 @@ function tick(renderPreview: boolean) {
     beat: clock.pulse, lfo1: clock.lfo(show.lfo[0], 1), lfo2: clock.lfo(show.lfo[1], 2), random: randVal
   }
   show.scene.layers.forEach((l, i) => (layerTimes[i] += dt * speedRate(l.speed) * speedRate(show.masterSpeed ?? 0.5)))
-  const frame = buildFrame(show, mods, clock, now / 1000, layerTimes,
-    { level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high }, audio.fft)
+  const au = { level: audio.level, bass: audio.bass, mid: audio.mid, high: audio.high }
+  // the audience never sees solo: it is a cue on the control-room monitor only
+  const frame = buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft, true)
+  const cue = show.scene.layers.some((l) => l.solo && l.gen)
   lastFrame = frame
   link.send({ type: 'frame', frame })
-  if (renderPreview && previewScale > 0) engine.render(frame)
+  if (renderPreview && previewScale > 0) engine.render(cue ? buildFrame(show, mods, clock, now / 1000, layerTimes, au, audio.fft) : frame)
 
   // keep output videos in sync with the control-room copies
   if (now - lastVideoSync > 1000) {
@@ -1120,8 +1227,15 @@ function tick(renderPreview: boolean) {
     }
     if (uiDirty) { uiDirty = false; refreshAll() }
     autoCountdown.textContent = show.autopilot.on ? `next change in ${Math.max(1, show.autopilot.bars - (Math.floor(clock.beats / 4) - lastAutoBar))} bar(s)` : ''
-    stateBanner.textContent = show.blackout ? 'BLACKOUT — click BLACKOUT again (or the B key) to bring visuals back' : show.freeze ? 'FROZEN — press Z (or FREEZE) to unfreeze' : ''
-    stateBanner.className = show.blackout ? 'on blackout' : show.freeze ? 'on' : ''
+    stateBanner.textContent = show.blackout ? 'BLACKOUT — click BLACKOUT again (or the B key) to bring visuals back'
+      : show.freeze ? 'FROZEN — press Z (or FREEZE) to unfreeze'
+      : cue ? 'SOLO = CUE: this monitor shows only the soloed layer(s). The audience still sees the normal mix.' : ''
+    stateBanner.className = show.blackout ? 'on blackout' : show.freeze ? 'on' : cue ? 'on cue' : ''
+    progLabel.textContent = cue ? 'CUE (solo)' : 'PROGRAM'
+    progLabel.classList.toggle('cue', cue)
+    nextLabel.textContent = `NEXT · ${offAir()}`
+    xfLevels()
+    if (now - lastStripT > 200) { lastStripT = now; markStrips(frame) }
     fpsFrames++
     if (now - fpsT > 1000) {
       fpsEl.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsT))} fps`

@@ -44,8 +44,14 @@ function compositeFrag(n: number) {
     uv.x /= uAspect;
     uv += 0.5;
     float mir = uM${i}.z;
-    if (mod(mir, 2.0) > 0.5) uv.x = uv.x > 0.5 ? 1.0 - uv.x : uv.x;
-    if (mir > 1.5) uv.y = uv.y > 0.5 ? 1.0 - uv.y : uv.y;
+    if (mir > 3.5) {
+      float fm = mir - 3.0;
+      if (mod(fm, 2.0) > 0.5) uv.x = 1.0 - uv.x;
+      if (fm > 1.5) uv.y = 1.0 - uv.y;
+    } else {
+      if (mod(mir, 2.0) > 0.5) uv.x = uv.x > 0.5 ? 1.0 - uv.x : uv.x;
+      if (mir > 1.5) uv.y = uv.y > 0.5 ? 1.0 - uv.y : uv.y;
+    }
     float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
     if (uF${i}.x > 0.001) { vec2 g = vec2(mix(240.0, 8.0, uF${i}.x) * uAspect, mix(240.0, 8.0, uF${i}.x)); uv = (floor(uv * g) + 0.5) / g; }
     vec2 ro = vec2(uF${i}.y * 0.025, 0.0);

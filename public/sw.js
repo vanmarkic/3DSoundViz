@@ -1,5 +1,5 @@
 // Offline support for the installed app: pages network-first, built assets cache-first.
-const CACHE = 'vj3d-v1'
+const CACHE = 'vj3d-v2'
 const SHELL = ['./', './index.html', './output.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon.svg']
 
 self.addEventListener('install', (e) => {
