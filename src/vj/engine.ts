@@ -5,6 +5,7 @@ import * as THREE from 'three'
 import { SHADER_GENS, SHADER_HEADER } from './gen/shaders'
 import { SCENE_GENS, type Scene3D } from './gen/scenes'
 import { LAYER_COUNT, type Frame, type LayerFrame } from './types'
+import { parseIsf, isfValue, type IsfInfo } from './isf'
 
 // Shaders output display values directly; keep three.js from converting colours.
 THREE.ColorManagement.enabled = false
@@ -218,6 +219,11 @@ export class Engine {
   private textMat: THREE.ShaderMaterial
   private fftTex: THREE.DataTexture
   private fftData = new Uint8Array(256 * 2)
+  private specTex: THREE.DataTexture
+  private waveTex: THREE.DataTexture
+  private isfCache = new Map<string, { info: IsfInfo; mat: THREE.ShaderMaterial | null }>()
+  private black = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1)
+  private frameIndex = 0
   private scenes: (null | { id: string; s: Scene3D })[] = new Array(LAYER_COUNT).fill(null)
   private media = new Map<string, MediaItem>()
   private webcam: MediaItem | null = null
@@ -254,6 +260,11 @@ export class Engine {
     this.fftTex.magFilter = THREE.LinearFilter
     this.fftTex.minFilter = THREE.LinearFilter
     this.fftTex.needsUpdate = true
+
+    this.specTex = new THREE.DataTexture(this.fftData.subarray(0, 256), 256, 1, THREE.RedFormat, THREE.UnsignedByteType)
+    this.waveTex = new THREE.DataTexture(this.fftData.subarray(256, 512), 256, 1, THREE.RedFormat, THREE.UnsignedByteType)
+    for (const t of [this.specTex, this.waveTex]) { t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter; t.needsUpdate = true }
+    this.black.needsUpdate = true
 
     const rtOpts = { depthBuffer: true, stencilBuffer: false, type: THREE.UnsignedByteType }
     for (let i = 0; i < LAYER_COUNT; i++) this.layerRT.push(new THREE.WebGLRenderTarget(this.w, this.h, rtOpts))
@@ -457,6 +468,10 @@ export class Engine {
       this.drawQuad(m, rt)
       return
     }
+    if (l.gen === 'isf') {
+      const e = this.isfEntry(i, l.code)
+      if (e?.mat) { this.setIsfUniforms(e, i, l, f); this.drawQuad(e.mat, rt); return }
+    }
     if (l.gen === 'code') {
       const m = this.codeMaterial(i, l.code)
       if (m) { this.setGenUniforms(m, l, f); this.drawQuad(m, rt); return }
@@ -474,6 +489,86 @@ export class Engine {
     this.renderer.setRenderTarget(rt)
     this.renderer.setClearColor(0x000000, 1)
     this.renderer.clear()
+  }
+
+  /** Parse + compile an ISF source once; keep the last good one per layer when a new one fails. */
+  private isfLast: (string | null)[] = new Array(LAYER_COUNT).fill(null)
+  private isfEntry(i: number, src: string) {
+    let e = this.isfCache.get(src)
+    if (!e) {
+      const info = parseIsf(src)
+      let mat: THREE.ShaderMaterial | null = null
+      if (!info.error) {
+        const err = this.checkRaw('precision highp float;\nvarying vec2 vUv;\n' + info.glsl)
+        if (err) info.error = err
+        else {
+          const uniforms: Record<string, THREE.IUniform> = {
+            TIME: { value: 0 }, TIMEDELTA: { value: 1 / 60 }, RENDERSIZE: { value: new THREE.Vector2() }, FRAMEINDEX: { value: 0 },
+            PASSINDEX: { value: 0 }, DATE: { value: new THREE.Vector4() }
+          }
+          for (const inp of info.inputs) {
+            const d = inp.DEFAULT
+            switch (inp.TYPE) {
+              case 'float': uniforms[inp.NAME] = { value: typeof d === 'number' ? d : 0 }; break
+              case 'long': uniforms[inp.NAME] = { value: typeof d === 'number' ? d : 0 }; break
+              case 'bool': case 'event': uniforms[inp.NAME] = { value: !!d }; break
+              case 'color': uniforms[inp.NAME] = { value: new THREE.Vector4(...(Array.isArray(d) ? d : [1, 1, 1, 1])) }; break
+              case 'point2D': uniforms[inp.NAME] = { value: new THREE.Vector2(...(Array.isArray(d) ? d : [0, 0])) }; break
+              case 'image': uniforms[inp.NAME] = { value: this.black }; break
+              case 'audio': uniforms[inp.NAME] = { value: this.waveTex }; break
+              case 'audioFFT': uniforms[inp.NAME] = { value: this.specTex }; break
+            }
+          }
+          mat = this.mat('varying vec2 vUv;\n' + info.glsl, uniforms)
+        }
+      }
+      e = { info, mat }
+      this.isfCache.set(src, e)
+      if (this.isfCache.size > 12) {
+        for (const [k, v] of this.isfCache) {
+          if (k === src || this.isfLast.includes(k)) continue
+          v.mat?.dispose(); this.isfCache.delete(k)
+          if (this.isfCache.size <= 12) break
+        }
+      }
+    }
+    if (e.mat) { this.isfLast[i] = src; this.isfErrors[i] = ''; return e }
+    this.isfErrors[i] = e.info.error
+    const last = this.isfLast[i]
+    return last ? this.isfCache.get(last) ?? null : null
+  }
+  readonly isfErrors: string[] = new Array(LAYER_COUNT).fill('')
+
+  private setIsfUniforms(e: { info: IsfInfo; mat: THREE.ShaderMaterial | null }, i: number, l: LayerFrame, f: Frame) {
+    const u = e.mat!.uniforms
+    u.TIME.value = l.time
+    u.RENDERSIZE.value.set(this.w, this.h)
+    u.FRAMEINDEX.value = this.frameIndex
+    const d = new Date()
+    u.DATE.value.set(d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds())
+    e.info.mapped.forEach((inp, k) => { u[inp.NAME].value = isfValue(inp, l.p[k]) })
+    let ci = 0
+    for (const inp of e.info.inputs) {
+      if (inp.TYPE === 'color') {
+        const c = new THREE.Color().setHSL(((l.hue + ci * 0.25) % 1 + 1) % 1, l.sat, 0.55)
+        u[inp.NAME].value.set(c.r, c.g, c.b, 1)
+        ci++
+      } else if (inp.TYPE === 'image') {
+        u[inp.NAME].value = i > 0 ? this.layerRT[i - 1].texture : this.black
+      }
+    }
+  }
+
+  private checkRaw(src: string): string {
+    const gl = this.renderer.getContext()
+    const sh = gl.createShader(gl.FRAGMENT_SHADER)
+    if (!sh) return 'no shader'
+    gl.shaderSource(sh, src)
+    gl.compileShader(sh)
+    const ok = gl.getShaderParameter(sh, gl.COMPILE_STATUS)
+    const log = ok ? '' : (gl.getShaderInfoLog(sh) || 'compile error')
+    gl.deleteShader(sh)
+    return log
   }
 
   /** Compile-check user GLSL as GLSL ES 1.00; keep the last good material when it fails. */
@@ -519,6 +614,9 @@ export class Engine {
     if (!f.freeze) {
       this.fftData.set(f.fft.subarray(0, 512))
       this.fftTex.needsUpdate = true
+      this.specTex.needsUpdate = true
+      this.waveTex.needsUpdate = true
+      this.frameIndex++
       // free 3D scenes of layers that changed away
       f.layers.forEach((l, i) => {
         const s = this.scenes[i]

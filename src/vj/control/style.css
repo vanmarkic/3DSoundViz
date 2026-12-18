@@ -150,3 +150,5 @@ body.learning [data-midi].mapped { outline: 1px solid var(--ok); }
 #state-banner.blackout { background: #e11; color: #fff; animation: blink 1s steps(2) infinite; }
 .tog.danger { font-weight: 800; padding: 8px 14px; border-color: #e11; color: #ff8a8a; }
 .slider.vertical label { justify-content: center; }
+
+.link { color: var(--acc2); font-size: 11px; }

@@ -6,6 +6,7 @@ import { Link, type Msg } from '../sync'
 import { Midi } from '../midi'
 import { putMedia, deleteMedia, allMedia } from '../store'
 import { DEFAULT_CODE, GENERATORS, genById } from '../gen'
+import { parseIsf, isfNorm, ISF_EXAMPLE } from '../isf'
 import {
   buildFrame, clone, defaultShow, lerpInto, randomizeLayer, randomizeScene, loadShow, makeLayer, normalizeShow, saveShow, setGenerator, speedRate,
   type ModInputs
@@ -483,6 +484,7 @@ function renderLayerTab() {
       b.addEventListener('click', () => {
         const wasEmpty = !L().gen
         setGenerator(L(), g.id)
+        if (g.id === 'isf') parseIsf(L().isf).mapped.forEach((inp, k) => { L().p[k].v = isfNorm(inp) })
         // a new layer over visible ones should not hide them
         const below = show.scene.layers.slice(0, show.selected).some((x) => x.gen && !x.mute && x.opacity > 0)
         if (wasEmpty && below) {
@@ -507,6 +509,43 @@ function renderLayerTab() {
   const g = genById(l.gen)
   if (!g) return
 
+  if (g.id === 'isf') {
+    const info = parseIsf(l.isf)
+    const ta = el('textarea', { class: 'code-in', spellcheck: 'false', placeholder: 'Paste an ISF .fs shader here, or drop the file' }) as HTMLTextAreaElement
+    ta.value = l.isf
+    const errBox = el('pre', { class: 'code-err' })
+    const applyIsf = (src: string) => {
+      const inf = parseIsf(src)
+      L().isf = src
+      // put the faders on the shader's own defaults
+      inf.mapped.forEach((inp, k) => { L().p[k].v = isfNorm(inp) })
+      renderInspector()
+    }
+    let t = 0
+    ta.addEventListener('input', () => { clearTimeout(t); t = window.setTimeout(() => { L().isf = ta.value }, 700) })
+    ta.addEventListener('keydown', (e) => e.stopPropagation())
+    ta.addEventListener('dragover', (e) => e.preventDefault())
+    ta.addEventListener('drop', async (e) => {
+      e.preventDefault()
+      const f = e.dataTransfer?.files?.[0]
+      if (f) applyIsf(await f.text())
+    })
+    const file = el('input', { type: 'file', accept: '.fs,.frag,.glsl,.txt', style: { display: 'none' } }) as HTMLInputElement
+    file.addEventListener('change', async () => { const f = file.files?.[0]; if (f) applyIsf(await f.text()) })
+    onRefresh(errBox, () => {
+      const err = info.error || engine.isfErrors[show.selected]
+      errBox.textContent = err ? err.trim() : `loaded ✓ ${info.mapped.length} input(s) on the faders${info.imageInput ? ` · “${info.imageInput}” = layer below` : ''}`
+      errBox.classList.toggle('bad', !!err)
+    })
+    inspector.append(section('ISF shader',
+      el('p', { class: 'hint' }, info.description || info.name || 'Interactive Shader Format: the open shader format used by VDMX and other VJ tools. Check each shader’s licence before using it in a show.'),
+      info.credit ? el('p', { class: 'hint' }, `Credit: ${info.credit}`) : null,
+      el('div', { class: 'row' },
+        button('Open .fs file…', () => file.click(), undefined, 'small'), file,
+        button('Example', () => applyIsf(ISF_EXAMPLE), undefined, 'small'),
+        el('a', { href: 'https://editor.isf.video/', target: '_blank', rel: 'noopener', class: 'link' }, 'Browse ISF shaders ↗')),
+      ta, errBox))
+  }
   if (g.id === 'code') {
     const ta = el('textarea', { class: 'code-in', spellcheck: 'false' }) as HTMLTextAreaElement
     ta.value = l.code
@@ -536,7 +575,12 @@ function renderLayerTab() {
   if (g.id === 'media') inspector.append(section('Media pool', mediaPool()))
 
   const params = el('div', { class: 'params' })
-  g.params.forEach((name, k) => {
+  let names: string[] = g.params
+  if (g.id === 'isf') {
+    const info = parseIsf(L().isf)
+    names = info.mapped.map((x) => x.LABEL || x.NAME)
+  }
+  names.forEach((name, k) => {
     const row = paramRow(name, () => L().p[k], id(`p${k + 1}`), g.defaults[k])
     liveRows.push({ row, idx: k })
     params.append(row)
