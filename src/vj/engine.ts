@@ -32,13 +32,15 @@ function compositeFrag(n: number) {
   let decl = ''
   let body = ''
   for (let i = 0; i < n; i++) {
-    decl += `uniform sampler2D uL${i}; uniform vec4 uT${i}; uniform vec4 uM${i}; uniform vec4 uF${i}; uniform vec4 uG${i}; uniform vec4 uC${i}; uniform vec4 uK${i};\n`
+    decl += `uniform sampler2D uL${i}; uniform vec4 uT${i}; uniform vec4 uM${i}; uniform vec4 uF${i}; uniform vec4 uG${i}; uniform vec4 uC${i}; uniform vec4 uK${i}; uniform vec4 uR${i};\n`
     // uT: scale, rot, x, y ; uM: opacity, blend, mirror, invert
     body += `
   if (uM${i}.x > 0.001) {
     vec2 uv = vUv - 0.5;
     uv.x *= uAspect;
     uv -= uT${i}.zw;
+    float vis${i} = 1.0;
+    if (abs(uR${i}.x) + abs(uR${i}.y) > 0.0005) uv = tilt(uv, uR${i}.x, uR${i}.y, uR${i}.z, vis${i});
     uv = rot2(-uT${i}.y) * uv;
     uv /= max(uT${i}.x, 0.01);
     uv.x /= uAspect;
@@ -52,7 +54,7 @@ function compositeFrag(n: number) {
       if (mod(mir, 2.0) > 0.5) uv.x = uv.x > 0.5 ? 1.0 - uv.x : uv.x;
       if (mir > 1.5) uv.y = uv.y > 0.5 ? 1.0 - uv.y : uv.y;
     }
-    float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+    float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0) * vis${i};
     if (uF${i}.x > 0.001) { vec2 g = vec2(mix(240.0, 8.0, uF${i}.x) * uAspect, mix(240.0, 8.0, uF${i}.x)); uv = (floor(uv * g) + 0.5) / g; }
     vec2 ro = vec2(uF${i}.y * 0.025, 0.0);
     vec3 c;
@@ -91,6 +93,17 @@ uniform float uAspect;
 ${decl}
 ${BLEND_GLSL}
 mat2 rot2(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+vec3 rotX(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c); }
+vec3 rotY(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c); }
+// the layer as a plane tilted around X and Y, seen by a camera at distance D: screen point -> plane point
+vec2 tilt(vec2 p, float ax, float ay, float D, inout float vis) {
+  vec3 o = rotX(rotY(vec3(0.0, 0.0, D), -ay), -ax);
+  vec3 d = rotX(rotY(vec3(p, -D), -ay), -ax);
+  if (abs(d.z) < 1e-4) { vis = 0.0; return p; }
+  float t = -o.z / d.z;
+  if (t <= 0.0) { vis = 0.0; return p; }
+  return (o + t * d).xy;
+}
 void main() {
   vec3 acc = vec3(0.0);
   ${body}
@@ -319,6 +332,7 @@ export class Engine {
       uniforms[`uG${i}`] = { value: new THREE.Vector4(0.5, 0.5, 0, 0) }
       uniforms[`uC${i}`] = { value: new THREE.Vector4(1, 1, 1, 0) }
       uniforms[`uK${i}`] = { value: new THREE.Vector4(0, 1, 0, 0) }
+      uniforms[`uR${i}`] = { value: new THREE.Vector4(0, 0, 2, 0) }
     }
     this.compMat = this.mat(compositeFrag(LAYER_COUNT), uniforms)
     this.fxMat = this.mat(FX_FRAG, {
@@ -722,6 +736,8 @@ export class Engine {
         cu[`uG${i}`].value.set(g[0], g[1], g[2], g[3])
         cu[`uC${i}`].value.set(t[0], t[1], t[2], 0)
         cu[`uK${i}`].value.set(k[0], k[1], k[2], 0)
+        const r3 = l.r3 ?? [0, 0, 2, 0]
+        cu[`uR${i}`].value.set(r3[0], r3[1], r3[2], 0)
       })
       this.drawQuad(this.compMat, this.compRT)
       if (this.opts.thumbs) {

@@ -518,3 +518,19 @@ input.keycol { width: 30px; height: 22px; padding: 0; border: 1px solid rgba(255
 button.small.midi.on { background: rgba(61,224,255,.2); border-color: var(--acc2); color: #fff; }
 button.tog.ms-safe { font-size: 10px; padding: 1px 6px; margin-left: 6px; opacity: .7; }
 button.tog.ms-safe.on { opacity: 1; }
+
+/* ---- position pad, 3D, auto animation ---- */
+.pos-row { display: grid; grid-template-columns: 112px 1fr; gap: 10px; align-items: center; margin-bottom: 4px; }
+.xy-pad { position: relative; aspect-ratio: 16/9; border-radius: 6px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.1); cursor: crosshair; touch-action: none; overflow: hidden; }
+.xy-cross { position: absolute; inset: 0; background: linear-gradient(90deg, transparent calc(50% - .5px), rgba(255,255,255,.12) 50%, transparent calc(50% + .5px)), linear-gradient(0deg, transparent calc(50% - .5px), rgba(255,255,255,.12) 50%, transparent calc(50% + .5px)); pointer-events: none; }
+.xy-dot { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: var(--acc2, #3de0ff); box-shadow: 0 0 8px var(--acc2, #3de0ff); pointer-events: none; }
+.pos-sliders { display: flex; flex-direction: column; gap: 2px; }
+button.auto-go { background: linear-gradient(90deg, rgba(255,79,109,.25), rgba(255,154,60,.25)); border-color: rgba(255,154,60,.5); color: #fff; }
+.vs-bar.scratching { border-color: #fff; cursor: grabbing; }
+.vs-bar.scratching .vs-head { width: 4px; margin-left: -2px; background: var(--acc-b, #ff9a3c); }
+button.tog.ms-safe.on { background: rgba(61,224,255,.12) !important; border-color: rgba(61,224,255,.35) !important; color: #bfefff !important; box-shadow: none !important; }
+button.tog.auto-go.on { background: linear-gradient(90deg, #ff4f6d, #ff9a3c) !important; color: #fff !important; animation: autopulse 1.2s ease-in-out infinite; }
+@keyframes autopulse { 50% { box-shadow: 0 0 12px rgba(255,154,60,.7); } }
+.xy-pad { width: 100%; }
+.pos-row { grid-template-columns: 150px 1fr; }
+.xy-hint { position: absolute; left: 4px; bottom: 2px; font-size: 8px; color: rgba(255,255,255,.35); pointer-events: none; }

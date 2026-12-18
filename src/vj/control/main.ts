@@ -11,7 +11,7 @@ import {
   buildFrame, clone, defaultShow, lerpInto, randomizeLayer, randomizeScene, loadShow, makeLayer, normalizeShow, saveShow, setGenerator, speedRate,
   type ModInputs
 } from '../state'
-import { BLEND_MODES, CLIP_COUNT, LAYER_COUNT, type Frame, type LayerState, type Scene, type ShowState } from '../types'
+import { BLEND_MODES, CLIP_COUNT, LAYER_COUNT, type Frame, type LayerState, type Scene, type ShowState, type AutoAnim } from '../types'
 import { el, slider, toggle, button, select, paramRow, refreshAll, onRefresh, learnHook, uiHooks } from './ui'
 
 // ---------------------------------------------------------------- state
@@ -25,7 +25,10 @@ const layerTimes = new Array(LAYER_COUNT).fill(0).map(() => Math.random() * 100)
 // ---- video playheads (one per layer), Modul8-style: speed, reverse, loop / ping-pong / once, in/out, bar sync
 const vpos = new Array(LAYER_COUNT).fill(0) // seconds
 const vdir = new Array(LAYER_COUNT).fill(1) // ping-pong direction
+const AUTO_PRESET = { move: 0.5, scale: 0.3, spin: 0.35, color: 0.15 }
+const autoAmt = (a: AutoAnim) => a.move + a.scale + a.rot + a.spin + a.color
 const vmid: string[] = new Array(LAYER_COUNT).fill('')
+const vhold = new Array(LAYER_COUNT).fill(false) // scratching: the hand holds the playhead
 function vspan(l: LayerState, dur: number) {
   let a = Math.min(l.vid.a, l.vid.b) * dur, b = Math.max(l.vid.a, l.vid.b) * dur
   if (b - a < 0.05) b = Math.min(dur, a + 0.05)
@@ -66,6 +69,7 @@ function stepVideos(dt: number) {
     if (!dur) return { t: -1, r: 1 }
     const [a, b] = vspan(l, dur), len = b - a
     if (vmid[i] !== l.mediaId) { vmid[i] = l.mediaId; vpos[i] = l.vid.rev ? b : a; vdir[i] = 1 }
+    if (vhold[i] || l.vid.pause) return { t: vpos[i], r: 0 }
     const rate = vrate(l, len)
     const d = (l.vid.rev ? -1 : 1) * (l.vid.mode === 'ping' ? vdir[i] : 1)
     let p = vpos[i] + dt * rate * d
@@ -841,6 +845,8 @@ function renderQuickFx() {
 
 /** Strip state: what the audience sees right now. */
 function markStrips(f: Frame) {
+  const h = msEl.querySelector('.ms-head .hint')
+  if (h) h.textContent = safeLoad && layerLive(show.selected) ? `click → an off-air layer (layer ${show.selected + 1} is on air)` : `click → layer ${show.selected + 1}`
   mixer.querySelectorAll('.strip').forEach((st, i) => {
     const l = show.scene.layers[i]
     const live = !!l.gen && f.layers[i].opacity > 0.01 && !show.blackout
@@ -1090,6 +1096,7 @@ function renderLayerTab() {
     params.append(row)
   })
   inspector.append(section(`${g.name} — parameters`, params))
+  inspector.append(autoSection(id))
 
   inspector.append(section(g.id === 'media' ? 'Size & colour' : 'Speed, size & colour',
     g.id === 'media' ? null : slider({ label: 'Speed (this layer)', get: () => L().speed, set: (v) => (L().speed = v), id: id('speed'), def: 0.5, fmt: (v) => `${speedRate(v).toFixed(2)}×` }),
@@ -1098,10 +1105,30 @@ function renderLayerTab() {
     paramRow('Hue', () => L().hue, id('hue')),
     slider({ label: 'Saturation (this layer)', get: () => L().sat, set: (v) => (L().sat = v), id: id('sat'), def: 0.85 })))
 
-  inspector.append(section('Position & mirror',
-    el('div', { class: 'row' },
+  // position pad (Modul8 GRID): drag to place, double-click to centre
+  const dot = el('div', { class: 'xy-dot' })
+  const pad = el('div', { class: 'xy-pad', title: 'Drag to place the layer · double-click = centre' }, el('span', { class: 'xy-hint' }, 'drag · dbl-click = centre'), el('div', { class: 'xy-cross' }), dot)
+  onRefresh(pad, () => { dot.style.left = `${L().x * 100}%`; dot.style.top = `${(1 - L().y) * 100}%` })
+  const padSet = (e: PointerEvent) => {
+    const r = pad.getBoundingClientRect()
+    L().x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); L().y = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / r.height)); refreshAll()
+  }
+  pad.addEventListener('pointerdown', (e) => {
+    if (learnHook.active) return
+    pad.setPointerCapture(e.pointerId); padSet(e)
+    const mv = (ev: PointerEvent) => padSet(ev)
+    const up = () => { pad.removeEventListener('pointermove', mv); pad.removeEventListener('pointerup', up); uiHooks.commit() }
+    pad.addEventListener('pointermove', mv); pad.addEventListener('pointerup', up)
+  })
+  pad.addEventListener('dblclick', () => { L().x = 0.5; L().y = 0.5; refreshAll(); uiHooks.commit() })
+  inspector.append(section('Position, 3D & mirror',
+    el('div', { class: 'pos-row' }, pad, el('div', { class: 'pos-sliders' },
       slider({ label: 'Position X (← →)', get: () => L().x, set: (v) => (L().x = v), id: id('x'), def: 0.5 }),
-      slider({ label: 'Position Y (↓ ↑)', get: () => L().y, set: (v) => (L().y = v), id: id('y'), def: 0.5 })),
+      slider({ label: 'Position Y (↓ ↑)', get: () => L().y, set: (v) => (L().y = v), id: id('y'), def: 0.5 }),
+      slider({ label: 'Perspective', get: () => L().fov, set: (v) => (L().fov = v), id: id('fov'), def: 0.5 }))),
+    paramRow('Tilt ↕ (X axis)', () => L().rx, id('rx'), 0.5),
+    paramRow('Tilt ↔ (Y axis)', () => L().ry, id('ry'), 0.5),
+    button('Reset position & 3D', () => { const l = L(); l.x = 0.5; l.y = 0.5; l.rx = { v: 0.5, mod: { src: 'none', amt: 0 } }; l.ry = { v: 0.5, mod: { src: 'none', amt: 0 } }; l.fov = 0.5; refreshAll(); uiHooks.commit() }, undefined, 'small quiet'),
     el('div', { class: 'row' },
       el('span', { class: 'lbl' }, 'Mirror'),
       select([{ v: 0, l: 'none' }, { v: 4, l: 'flip ↔' }, { v: 5, l: 'flip ↕' }, { v: 6, l: 'flip both' }, { v: 1, l: 'fold ↔ (symmetric)' }, { v: 2, l: 'fold ↕ (symmetric)' }, { v: 3, l: 'fold both' }], () => L().mirror, (v) => (L().mirror = v)),
@@ -1137,6 +1164,26 @@ function renderLayerTab() {
     el('div', { class: 'row' }, toggle('Beat strobe', () => L().strobe, (v) => (L().strobe = v), id('strobe')))))
 }
 
+// ---------------------------------------------------------------- auto animation (inspector)
+function autoSection(id: (k: string) => string) {
+  // one-click animation (Modul8 ANIMATION FX)
+  const A = () => L().auto
+  const autoBtn = toggle('✨ Animate', () => A().on, (v) => { A().on = v; if (v && autoAmt(A()) < 0.001) Object.assign(A(), AUTO_PRESET) }, id('auto.go'), 'small auto-go')
+  autoBtn.title = 'One click: the layer moves, breathes, tilts and shifts colour on the tempo. Click again to stop (your amounts are kept).'
+  onRefresh(autoBtn, () => { autoBtn.textContent = A().on ? '✨ Animating' : '✨ Animate' })
+  const stopBtn = button('Reset', () => { Object.assign(L().auto, { move: 0, scale: 0, rot: 0, spin: 0, color: 0, on: false }); refreshAll(); uiHooks.commit() }, id('auto.stop'), 'small')
+  stopBtn.title = 'Stop and set every amount back to 0'
+  const aS = (k: 'move' | 'scale' | 'rot' | 'spin' | 'color', lab: string) => slider({ label: lab, get: () => A()[k], set: (v) => { A()[k] = v; if (v > 0.001 && !A().on) { A().on = true; refreshAll() } }, id: id('auto.' + k), def: 0 })
+  return section('Auto animation',
+    el('div', { class: 'row' }, autoBtn, stopBtn,
+      select([1, 2, 4, 8, 16, 32].map((b) => ({ v: b, l: `cycle ${b} beat${b > 1 ? 's' : ''}` })), () => A().beats, (v) => (A().beats = v)),
+      select([{ v: 'smooth', l: 'smooth' }, { v: 'linear', l: 'linear' }, { v: 'random', l: 'random' }, { v: 'sound', l: 'sound (bass)' }] as { v: AutoAnim['style']; l: string }[], () => A().style, (v) => (A().style = v))),
+    el('div', { class: 'row two' }, aS('move', 'Move'), aS('scale', 'Scale')),
+    el('div', { class: 'row two' }, aS('rot', 'Rotate (turns per cycle)'), aS('spin', '3D wobble')),
+    aS('color', 'Colour cycle'))
+
+}
+
 // ---------------------------------------------------------------- video playback (inspector)
 let scrub: { i: number; bar: HTMLElement; head: HTMLElement; ina: HTMLElement; time: HTMLElement } | null = null
 const fmtT = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`
@@ -1145,7 +1192,7 @@ function playbackSection(i: number, id: (k: string) => string) {
   const head = el('div', { class: 'vs-head' })
   const ina = el('div', { class: 'vs-in' })
   const time = el('span', { class: 'vs-time' })
-  const bar = el('div', { class: 'vs-bar', title: 'Click / drag = jump there · Alt+click = set IN · Shift+click = set OUT' }, ina, head)
+  const bar = el('div', { class: 'vs-bar', title: 'Hold and drag = scratch (the video follows your hand) · Alt+click = set IN · Shift+click = set OUT' }, ina, head)
   const at = (e: PointerEvent) => Math.max(0, Math.min(1, (e.clientX - bar.getBoundingClientRect().left) / bar.clientWidth))
   const seek = (e: PointerEvent) => {
     const dur = engine.videoDuration(L().mediaId); if (!dur) return
@@ -1157,8 +1204,10 @@ function playbackSection(i: number, id: (k: string) => string) {
   }
   bar.addEventListener('pointerdown', (e) => {
     bar.setPointerCapture(e.pointerId); seek(e)
+    if (!e.altKey && !e.shiftKey) { vhold[i] = true; bar.classList.add('scratching') }
     const mv = (ev: PointerEvent) => { if (!ev.altKey && !ev.shiftKey) seek(ev) }
-    const up = () => { bar.removeEventListener('pointermove', mv); bar.removeEventListener('pointerup', up); uiHooks.commit() }
+    const up = () => { vhold[i] = false; bar.classList.remove('scratching'); bar.removeEventListener('pointermove', mv); bar.removeEventListener('pointerup', up); bar.removeEventListener('pointercancel', up); uiHooks.commit() }
+    bar.addEventListener('pointercancel', up)
     bar.addEventListener('pointermove', mv); bar.addEventListener('pointerup', up)
   })
   scrub = { i, bar, head, ina, time }
@@ -1172,6 +1221,9 @@ function playbackSection(i: number, id: (k: string) => string) {
   const rev = toggle('▶ Forward', () => V().rev, (v) => (V().rev = v), id('vrev'))
   rev.title = 'Direction: click to play backwards / forwards'
   onRefresh(rev, () => { rev.textContent = V().rev ? '◀ Reverse' : '▶ Forward' })
+  const pause = toggle('❚❚ Pause', () => !!V().pause, (v) => (V().pause = v), id('vpause'))
+  pause.title = 'Hold the current frame (drag on the timeline to scratch)'
+  onRefresh(pause, () => { pause.textContent = V().pause ? '▶ Play' : '❚❚ Pause' })
   const restart = button('⏮ Restart', () => restartVideo(i), id('vrestart'), 'small')
   restart.dataset.key = 'Home'
   restart.title = 'Back to the IN point (or OUT when reversed)'
@@ -1192,7 +1244,7 @@ function playbackSection(i: number, id: (k: string) => string) {
     slider({ label: 'IN', get: () => V().a, set: (v) => (V().a = Math.min(v, V().b - 0.01)), id: id('vin'), def: 0, fmt: (v) => fmtT(v * engine.videoDuration(L().mediaId)) }),
     slider({ label: 'OUT', get: () => V().b, set: (v) => (V().b = Math.max(v, V().a + 0.01)), id: id('vout'), def: 1, fmt: (v) => fmtT(v * engine.videoDuration(L().mediaId)) }))
   return section('Playback', el('div', { class: 'vs' }, bar, time), modes,
-    el('div', { class: 'row' }, rev, restart, sync), speed, presets, range)
+    el('div', { class: 'row' }, pause, rev, restart, sync), speed, presets, range)
 }
 function updateScrub() {
   if (!scrub || !scrub.bar.isConnected || scrub.i !== show.selected) return
@@ -1481,6 +1533,8 @@ function renderModTab() {
   }
   const others = ['bass', 'mid', 'high', 'level', 'beat', 'random'].map((src) => ({ src, u: modUsers(src) })).filter((x) => x.u.length)
   if (others.length) inspector.append(section('Other modulation in use', ...others.map((x) => usedBy(x.src, true))))
+  inspector.append(section('Just want it to move?', el('p', { class: 'hint' }, 'Layer tab → “Auto animation” → ✨ Animate makes the selected layer move, breathe, tilt and change colour on the tempo in one click.'),
+    button('Go to Auto animation', () => { tab = 'layer'; renderInspector(); requestAnimationFrame(() => [...inspector.querySelectorAll('h4')].find((h) => h.textContent === 'Auto animation')?.scrollIntoView({ block: 'start' })) }, undefined, 'small')))
   inspector.append(section('How modulation works', el('p', { class: 'hint' },
     'Every parameter with a “mod: off” menu can be driven by audio (level, bass, mid, high), the beat pulse, LFO 1/2 (synced to BPM) or a random value per beat. The small fader sets the amount (−100…+100). The white tick on a fader shows the live value.')))
   inspector.append(section('MIDI',
@@ -1521,11 +1575,17 @@ function registerMidiTargets() {
     setL('sat', (v) => (l().sat = v)); setL('x', (v) => (l().x = v)); setL('y', (v) => (l().y = v))
     setL('bright', (v) => (l().bright = v)); setL('contrast', (v) => (l().contrast = v)); setL('blur', (v) => (l().blur = v))
     setL('tintr', (v) => (l().tint[0] = v)); setL('tintg', (v) => (l().tint[1] = v)); setL('tintb', (v) => (l().tint[2] = v))
-    setL('ctol', (v) => (l().ctol = v)); setL('vrate', (v) => { l().vid.rate = v; l().vid.bars = 0 })
+    setL('ctol', (v) => (l().ctol = v)); setL('fov', (v) => (l().fov = v))
+    num(`${n}.rx`, () => l().rx); num(`${n}.ry`, () => l().ry)
+    for (const k of ['move', 'scale', 'rot', 'spin', 'color'] as const) setL('auto.' + k, (v) => { l().auto[k] = v; if (v > 0.001) l().auto.on = true })
+    midi.register(`${n}.auto.go`, { trigger: () => { const a = l().auto; a.on = !a.on; if (a.on && autoAmt(a) < 0.001) Object.assign(a, AUTO_PRESET); markDirty() } })
+    midi.register(`${n}.auto.stop`, { trigger: () => { Object.assign(l().auto, { move: 0, scale: 0, rot: 0, spin: 0, color: 0, on: false }); markDirty() } })
+    setL('vrate', (v) => { l().vid.rate = v; l().vid.bars = 0 })
     setL('vin', (v) => (l().vid.a = Math.min(v, l().vid.b - 0.01))); setL('vout', (v) => (l().vid.b = Math.max(v, l().vid.a + 0.01)))
     midi.register(`${n}.invert`, { trigger: () => { l().invert = !l().invert; markDirty() } })
     midi.register(`${n}.vrev`, { trigger: () => { l().vid.rev = !l().vid.rev; markDirty() } })
     midi.register(`${n}.vrestart`, { trigger: () => restartVideo(i) })
+    midi.register(`${n}.vpause`, { trigger: () => { l().vid.pause = !l().vid.pause; markDirty() } })
     for (const m of ['loop', 'ping', 'once'] as const) midi.register(`${n}.vmode.${m}`, { trigger: () => { l().vid.mode = m; markDirty() } })
   }
   for (let k = 0; k < 4; k++) num(`sel.p${k + 1}`, () => L().p[k])

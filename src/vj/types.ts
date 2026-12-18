@@ -55,6 +55,23 @@ export interface LayerState {
   ckey: [number, number, number] // chroma key colour
   ctol: number // chroma key tolerance, 0 = off
   swap: number // transition when the content changes: 0 = cut, n = fade through black over n beats
+  // 3D transform (Modul8 TRANSFORM): tilt around X and Y, field of view
+  rx: Param // 0.5 = flat
+  ry: Param
+  fov: number // 0 = flat (parallax) … 1 = strong perspective
+  auto: AutoAnim
+}
+
+/** One-click animation (Modul8 ANIMATION FX): amounts 0..1, all on one tempo-synced cycle. */
+export interface AutoAnim {
+  move: number
+  scale: number
+  rot: number
+  spin: number // 3D tilt wobble
+  color: number
+  beats: number // cycle length in beats
+  style: 'smooth' | 'linear' | 'random' | 'sound'
+  on: boolean // amounts are kept when switched off
 }
 
 /** Video playback, Modul8-style: rate, direction, loop mode and in/out points (fractions of the clip). */
@@ -64,6 +81,7 @@ export interface VideoPlay {
   mode: 'loop' | 'ping' | 'once'
   a: number // in point 0..1
   b: number // out point 0..1
+  pause?: boolean // hold the current frame
   bars: number // 0 = free speed · n = stretch the in→out span to n bars of the BPM
 }
 
@@ -158,6 +176,7 @@ export interface LayerFrame {
   img: [number, number, number, number] // brightness, contrast, blur, chroma tolerance
   tint: [number, number, number, number] // colorize r, g, b, unused
   ckey: [number, number, number, number] // chroma key colour, unused
+  r3: [number, number, number, number] // rot X, rot Y, camera distance, unused
   vt: number // video playhead in seconds (-1 = let it run)
   vr: number // signed video playback rate
 }

@@ -4,7 +4,7 @@ import { ISF_EXAMPLE } from './isf'
 import type { Clock } from './clock'
 import {
   BLEND_MODES, CLIP_COUNT, LAYER_COUNT,
-  type FxState, type Frame, type LayerState, type Mod, type Param, type Scene, type ShowState, type VideoPlay
+  type FxState, type Frame, type LayerState, type Mod, type Param, type Scene, type ShowState, type VideoPlay, type AutoAnim
 } from './types'
 
 const P = (v: number, src: Mod['src'] = 'none', amt = 0): Param => ({ v, mod: { src, amt } })
@@ -16,10 +16,13 @@ export function makeLayer(gen = '', group: 'A' | 'B' = 'A'): LayerState {
     gen, mediaId: '', text: 'VJ', code: DEFAULT_CODE, isf: ISF_EXAMPLE, opacity: gen ? 1 : 0, blend: 'normal', group, mute: false, solo: false, speed: 0.5,
     p: d.map((v) => P(v)), hue: P(Math.random()), sat: 0.85, scale: P(0.5), rot: P(0.5), x: 0.5, y: 0.5, mirror: 0, invert: false,
     lpix: P(0), lrgb: P(0), key: 0, strobe: false, vid: defaultVid(),
-    bright: 0.5, contrast: 0.5, tint: [1, 1, 1], blur: 0, ckey: [0, 1, 0], ctol: 0, swap: 0
+    bright: 0.5, contrast: 0.5, tint: [1, 1, 1], blur: 0, ckey: [0, 1, 0], ctol: 0, swap: 0,
+    rx: P(0.5), ry: P(0.5), fov: 0.5, auto: defaultAuto()
   }
 }
 
+export const defaultAuto = (): AutoAnim => ({ move: 0, scale: 0, rot: 0, spin: 0, color: 0, beats: 8, style: 'smooth', on: false })
+const NO_AUTO: AutoAnim = { move: 0, scale: 0, rot: 0, spin: 0, color: 0, beats: 8, style: 'smooth', on: false }
 export const defaultVid = (): VideoPlay => ({ rate: 0.5, rev: false, mode: 'loop', a: 0, b: 1, bars: 0 })
 
 export function setGenerator(l: LayerState, gen: string) {
@@ -90,7 +93,7 @@ export function normalizeScene(raw: any): Scene {
   for (let i = 0; i < LAYER_COUNT; i++) {
     const base = makeLayer('', i < 3 ? 'A' : 'B')
     const r = raw?.layers?.[i]
-    layers.push(r ? { ...base, ...r, p: (r.p?.length === 4 ? r.p : base.p), lpix: r.lpix ?? base.lpix, lrgb: r.lrgb ?? base.lrgb, vid: { ...base.vid, ...(r.vid ?? {}) } } : base)
+    layers.push(r ? { ...base, ...r, p: (r.p?.length === 4 ? r.p : base.p), lpix: r.lpix ?? base.lpix, lrgb: r.lrgb ?? base.lrgb, vid: { ...base.vid, ...(r.vid ?? {}) }, auto: { ...base.auto, ...(r.auto ?? {}) }, rx: r.rx ?? base.rx, ry: r.ry ?? base.ry } : base)
   }
   return { layers, fx: { ...defaultFx(), ...(raw?.fx ?? {}) } }
 }
@@ -136,7 +139,21 @@ export function buildFrame(
   const xf = show.crossfade
   const wA = Math.min(1, 2 * (1 - xf))
   const wB = Math.min(1, 2 * xf)
+  // one-click animation: a tempo-synced wave per layer, shaped by the chosen style
+  const wave = (l: LayerState, i: number, k: number) => {
+    const a = l.auto
+    const x = clock.beats / Math.max(0.25, a.beats) + i * 0.173 + k * 0.31
+    if (a.style === 'linear') { const f = x - Math.floor(x); return 1 - 4 * Math.abs(f - 0.5) }
+    if (a.style === 'random') {
+      const n = Math.floor(x), f = x - n, h = (q: number) => { const v = Math.sin((q + k * 17.1 + i * 5.3) * 12.9898) * 43758.5453; return (v - Math.floor(v)) * 2 - 1 }
+      const sm = f * f * (3 - 2 * f); return h(n) + (h(n + 1) - h(n)) * sm
+    }
+    if (a.style === 'sound') return Math.sin(x * Math.PI * 2) * (0.3 + 1.4 * audio.bass)
+    return Math.sin(x * Math.PI * 2)
+  }
   const layers = scene.layers.map((l, i) => {
+    const au = l.auto?.on ? l.auto : NO_AUTO
+    const cyc = clock.beats / Math.max(0.25, au.beats)
     const on = !!l.gen && !l.mute && (!anySolo || l.solo)
     // a cued (solo) layer is shown at full strength whatever the crossfader, like a DJ cue
     const gw = (anySolo && l.solo ? 1 : l.group === 'A' ? wA : wB) * (l.strobe ? (clock.phase < 0.5 ? 1 : 0) : 1)
@@ -152,12 +169,12 @@ export function buildFrame(
       blend: Math.max(0, BLEND_MODES.indexOf(l.blend)),
       group: l.group === 'A' ? 0 : 1,
       p: l.p.map((p) => resolve(p, m)) as [number, number, number, number],
-      hue: resolve(l.hue, m, true),
+      hue: (resolve(l.hue, m, true) + au.color * cyc) % 1,
       sat: l.sat,
-      scale: Math.pow(2, (resolve(l.scale, m) - 0.5) * 4),
-      rot: (resolve(l.rot, m) - 0.5) * Math.PI * 2,
-      x: (l.x - 0.5) * 2,
-      y: (l.y - 0.5) * 2,
+      scale: Math.pow(2, (resolve(l.scale, m) - 0.5) * 4) * (au.scale ? 1 + 0.45 * au.scale * wave(l, i, 1) : 1),
+      rot: (resolve(l.rot, m) - 0.5) * Math.PI * 2 + au.rot * cyc * Math.PI * 2,
+      x: (l.x - 0.5) * 2 + (au.move ? 0.6 * au.move * wave(l, i, 2) : 0),
+      y: (l.y - 0.5) * 2 + (au.move ? 0.4 * au.move * wave(l, i, 3.7) : 0),
       mirror: l.mirror,
       invert: l.invert ? 1 : 0,
       seed: (i + 1) * 0.137,
@@ -165,6 +182,10 @@ export function buildFrame(
       img: [l.bright, l.contrast, l.blur, l.ctol] as [number, number, number, number],
       tint: [l.tint[0], l.tint[1], l.tint[2], 0] as [number, number, number, number],
       ckey: [l.ckey[0], l.ckey[1], l.ckey[2], 0] as [number, number, number, number],
+      r3: [
+        (resolve(l.rx ?? P(0.5), m) - 0.5) * Math.PI * 2 + (au.spin ? 0.9 * au.spin * wave(l, i, 4) : 0),
+        (resolve(l.ry ?? P(0.5), m) - 0.5) * Math.PI * 2 + (au.spin ? 0.9 * au.spin * wave(l, i, 5.3) : 0),
+        6 - 5.2 * (l.fov ?? 0.5), 0] as [number, number, number, number],
       vt: vids[i]?.t ?? -1,
       vr: vids[i]?.r ?? 1
     }
