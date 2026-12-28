@@ -1,17 +1,18 @@
 {
-  "name": "autovj",
+  "name": "3dsoundviz",
   "version": "2.0.0",
-  "description": "Production-ready auto VJ solution with constructivist/deconstructivist aesthetics",
-  "main": "dist-electron/main.js",
+  "description": "WebGL VJ tool: control room, projector output, sound-driven visuals",
+  "main": "dist-electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:electron": "npm run build && electron .",
     "build": "tsc && vite build",
-    "build:electron": "npm run build && electron-builder",
     "preview": "vite preview",
     "lint": "eslint src --ext .ts,.tsx",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:shell": "tsc -p tsconfig.electron.json",
+    "app": "npm run build && npm run build:shell && electron .",
+    "app:mac": "npm run build && npm run build:shell && sh tools/macos/build-helper.sh && electron-builder --mac --arm64 --publish never"
   },
   "keywords": [
     "vj",
@@ -34,41 +35,43 @@
   "optionalDependencies": {
     "@typescript-eslint/eslint-plugin": "^6.19.1",
     "@typescript-eslint/parser": "^6.19.1",
-    "electron": "^28.2.0",
-    "electron-builder": "^24.9.1",
-    "eslint": "^8.56.0",
-    "vite-plugin-electron": "^0.28.2",
-    "vite-plugin-electron-renderer": "^0.14.5"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "eslint": "^8.56.0"
   },
   "build": {
-    "appId": "com.autovj.app",
-    "productName": "AutoVJ",
+    "appId": "com.vanmarkic.3dsoundviz",
+    "productName": "3DSoundViz",
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
-      "dist-electron/**/*"
+      "dist-electron/**/*",
+      "!node_modules/**/*"
     ],
     "mac": {
       "category": "public.app-category.graphics-design",
+      "icon": "native/macos/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "minimumSystemVersion": "13.0",
       "target": [
         "dmg",
         "zip"
-      ]
-    },
-    "win": {
-      "target": [
-        "nsis",
-        "portable"
-      ]
-    },
-    "linux": {
-      "target": [
-        "AppImage",
-        "deb"
       ],
-      "category": "Graphics"
+      "artifactName": "3DSoundViz-${version}-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "native/macos/bin/vjmedia",
+          "to": "vjmedia"
+        }
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "3DSoundViz listens to the sound to drive the visuals.",
+        "NSCameraUsageDescription": "3DSoundViz can use a camera as a layer.",
+        "NSAudioCaptureUsageDescription": "3DSoundViz can listen to the sound your Mac is playing to drive the visuals."
+      }
     }
   }
 }

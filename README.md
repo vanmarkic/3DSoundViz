@@ -45,3 +45,18 @@ npm run build      # static build in dist/
 Code lives in `src/vj/`: `engine.ts` (render pipeline), `gen/` (generators), `audio.ts`, `clock.ts`, `state.ts`, `sync.ts`, `midi.ts`, `control/` (control room UI), `output/` (output window).
 
 Deployment: pushing to `master` runs `.github/workflows/deploy.yml`, which builds and publishes `dist/` to GitHub Pages. The repository's Pages source must be set to **GitHub Actions** (Settings → Pages).
+
+## macOS app
+
+`electron/` wraps the same web build in a Mac app (Apple Silicon, macOS 13+). On top of the web version:
+
+- ProRes and other `.mov` files that Chromium cannot play are converted on import by AVFoundation (`native/macos/vjmedia.swift`) to H.264, or to HEVC with alpha when the file is transparent. HAP and DXV are not readable by AVFoundation.
+- The output goes fullscreen by itself on a second screen, windows are never throttled in the background, and the display does not sleep.
+
+```sh
+npm install
+npm run app       # run it from source (no .mov helper unless tools/macos/build-helper.sh was run)
+npm run app:mac   # build release/3DSoundViz-*.dmg, needs a Mac with the Xcode command line tools
+```
+
+Every pull request builds the `.dmg` on GitHub Actions (workflow "macOS app", artifact `3DSoundViz-macOS`). The app is signed ad hoc, not notarized: on first launch macOS blocks it, then System Settings → Privacy & Security → Open Anyway.

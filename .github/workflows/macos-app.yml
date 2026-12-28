@@ -1,0 +1,51 @@
+name: macOS app
+
+on:
+  pull_request:
+    paths: ['src/**', 'electron/**', 'native/**', 'public/**', 'tools/macos/**', '*.html', 'package*.json', 'tsconfig*.json', 'vite.config.ts', '.github/workflows/macos-app.yml']
+  push:
+    branches: [master]
+    paths: ['src/**', 'electron/**', 'native/**', 'public/**', 'tools/macos/**', '*.html', 'package*.json', 'tsconfig*.json', 'vite.config.ts', '.github/workflows/macos-app.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Build and package
+        run: npm run app:mac
+      - name: Helper on real .mov files
+        run: |
+          for f in h264 prores422 prores4444-alpha; do echo "== $f"; native/macos/bin/vjmedia tools/macos/fixtures/$f.mov /tmp/$f.mp4 | tail -1; done
+          echo "== hap (must fail)"; ! native/macos/bin/vjmedia tools/macos/fixtures/hap.mov /tmp/hap.mp4
+      - name: Smoke test of the packaged app
+        run: |
+          npm i --no-save playwright-core
+          mkdir -p shots
+          SOFTGL=1 node tools/macos/smoke.mjs release/mac-arm64/3DSoundViz.app/Contents/MacOS/3DSoundViz shots
+      - name: Signature
+        run: codesign --verify --deep --strict release/mac-arm64/3DSoundViz.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 3DSoundViz-macOS
+          path: release/*.dmg
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-shots
+          path: shots
