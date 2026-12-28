@@ -28,6 +28,9 @@ jobs:
       - run: npm ci
       - name: Build and package
         run: npm run app:mac
+        env:
+          # electron-builder skips signing on pull requests to protect certificates. Ours is ad hoc: no secret involved.
+          CSC_FOR_PULL_REQUEST: 'true'
       - name: Signature and architectures
         run: |
           app=release/mac-universal/3DSoundViz.app
