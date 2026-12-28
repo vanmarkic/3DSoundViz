@@ -25,7 +25,17 @@ const app = await pw._electron.launch({
 const page = await app.firstWindow()
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
-await page.waitForFunction(() => window.__vj, null, { timeout: 30000 })
+page.on('console', (m) => { if (m.type() === 'error') console.log('console:', m.text().slice(0, 300)) })
+await page.waitForFunction(() => window.__vj, null, { timeout: 30000 }).catch(async (e) => {
+  console.log('FAIL control room did not start', page.url(), errors)
+  console.log(await page.evaluate(() => {
+    const g = document.createElement('canvas').getContext('webgl2')
+    return { state: document.readyState, html: document.body?.innerHTML.length, webgl: g ? g.getParameter(g.VERSION) : null }
+  }).catch(String))
+  await page.screenshot({ path: path.join(shots, 'failed.png') }).catch(() => {})
+  await app.close()
+  throw e
+})
 check('control room loads from app://', page.url().startsWith('app://vj/'), page.url())
 check('origin is secure with IndexedDB and MIDI', await page.evaluate(async () => {
   await new Promise((r, j) => { const q = indexedDB.open('smoke'); q.onsuccess = r; q.onerror = j })

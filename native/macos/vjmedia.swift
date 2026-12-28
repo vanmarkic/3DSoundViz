@@ -69,7 +69,12 @@ func hasAlpha(_ f: CMFormatDescription, _ codec: String) -> Bool {
     ]
     if type == .h264 { props[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
     if alpha { props[kVTCompressionPropertyKey_TargetQualityForAlpha as String] = 0.9 }
-    let settings: [String: Any] = [AVVideoCodecKey: type, AVVideoWidthKey: w, AVVideoHeightKey: h, AVVideoCompressionPropertiesKey: props]
+    var settings: [String: Any] = [AVVideoCodecKey: type, AVVideoWidthKey: w, AVVideoHeightKey: h, AVVideoCompressionPropertiesKey: props]
+    if alpha && !writer.canApply(outputSettings: settings, forMediaType: .video) {
+      // Not every encoder accepts a separate alpha quality.
+      props[kVTCompressionPropertyKey_TargetQualityForAlpha as String] = nil
+      settings[AVVideoCompressionPropertiesKey] = props
+    }
     guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw Failure("no encoder for \(type.rawValue) \(w)x\(h)") }
     let sink = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
     sink.expectsMediaDataInRealTime = false
