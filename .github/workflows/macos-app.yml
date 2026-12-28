@@ -33,6 +33,7 @@ jobs:
           for f in h264 prores422 prores4444-alpha; do echo "== $f"; native/macos/bin/vjmedia tools/macos/fixtures/$f.mov /tmp/$f.mp4 | tail -1; done
           echo "== hap (must fail)"; ! native/macos/bin/vjmedia tools/macos/fixtures/hap.mov /tmp/hap.mp4
       - name: Smoke test of the packaged app
+        timeout-minutes: 5
         run: |
           npm i --no-save playwright-core
           mkdir -p shots
