@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "build:shell": "tsc -p tsconfig.electron.json",
     "app": "npm run build && npm run build:shell && electron .",
-    "app:mac": "npm run build && npm run build:shell && sh tools/macos/build-helper.sh && electron-builder --mac --arm64 --publish never"
+    "app:mac": "npm run build && npm run build:shell && sh tools/macos/build-helper.sh && electron-builder --mac --universal --publish never"
   },
   "keywords": [
     "vj",
@@ -59,8 +59,7 @@
       "hardenedRuntime": false,
       "minimumSystemVersion": "13.0",
       "target": [
-        "dmg",
-        "zip"
+        "dmg"
       ],
       "artifactName": "3DSoundViz-${version}-${arch}.${ext}",
       "extraResources": [
@@ -73,7 +72,8 @@
         "NSMicrophoneUsageDescription": "3DSoundViz listens to the sound to drive the visuals.",
         "NSCameraUsageDescription": "3DSoundViz can use a camera as a layer.",
         "NSAudioCaptureUsageDescription": "3DSoundViz can listen to the sound your Mac is playing to drive the visuals."
-      }
+      },
+      "x64ArchFiles": "Contents/Resources/vjmedia"
     }
   }
 }
