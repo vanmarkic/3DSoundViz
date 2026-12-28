@@ -31,10 +31,10 @@ jobs:
       - name: Helper on real .mov files
         shell: bash
         run: |
-          echo 'import VideoToolbox; var l: CFArray?; VTCopyVideoEncoderList(nil, &l); for e in l as! [[String: Any]] { print(e["CodecName"] ?? "", e["EncoderID"] ?? "") }' > /tmp/enc.swift; swift /tmp/enc.swift
           for f in h264 prores422 prores4444-alpha; do echo "== $f"; native/macos/bin/vjmedia tools/macos/fixtures/$f.mov /tmp/$f.mp4 | tail -1; done
           echo "== hap (must fail)"; ! native/macos/bin/vjmedia tools/macos/fixtures/hap.mov /tmp/hap.mp4
       - name: Smoke test of the packaged app
+        if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: |
           npm i --no-save playwright-core

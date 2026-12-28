@@ -59,7 +59,7 @@ func hasAlpha(_ f: CMFormatDescription, _ codec: String) -> Bool {
     reader.add(out)
 
     try? FileManager.default.removeItem(at: output)
-    let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+    let writer = try AVAssetWriter(outputURL: output, fileType: alpha ? .mov : .mp4) // HEVC with alpha is refused in .mp4
     let type: AVVideoCodecType = alpha ? .hevcWithAlpha : (max(w, h) > 4096 || min(w, h) > 2304 ? .hevc : .h264)
     var props: [String: Any] = [
       AVVideoAverageBitRateKey: Int(min(120_000_000, max(4_000_000, Double(w * h) * fps * 0.3))),
@@ -69,12 +69,7 @@ func hasAlpha(_ f: CMFormatDescription, _ codec: String) -> Bool {
     ]
     if type == .h264 { props[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
     if alpha { props[kVTCompressionPropertyKey_TargetQualityForAlpha as String] = 0.9 }
-    var settings: [String: Any] = [AVVideoCodecKey: type, AVVideoWidthKey: w, AVVideoHeightKey: h, AVVideoCompressionPropertiesKey: props]
-    if alpha && !writer.canApply(outputSettings: settings, forMediaType: .video) {
-      // Not every encoder accepts a separate alpha quality.
-      props[kVTCompressionPropertyKey_TargetQualityForAlpha as String] = nil
-      settings[AVVideoCompressionPropertiesKey] = props
-    }
+    let settings: [String: Any] = [AVVideoCodecKey: type, AVVideoWidthKey: w, AVVideoHeightKey: h, AVVideoCompressionPropertiesKey: props]
     guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw Failure("no encoder for \(type.rawValue) \(w)x\(h)") }
     let sink = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
     sink.expectsMediaDataInRealTime = false
