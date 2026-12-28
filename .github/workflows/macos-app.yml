@@ -1,0 +1,90 @@
+name: macOS app
+
+on:
+  pull_request:
+    paths: ['src/**', 'electron/**', 'native/**', 'public/**', 'tools/macos/**', '*.html', 'package*.json', 'tsconfig*.json', 'vite.config.ts', '.github/workflows/macos-app.yml']
+  push:
+    branches: [master]
+    paths: ['src/**', 'electron/**', 'native/**', 'public/**', 'tools/macos/**', '*.html', 'package*.json', 'tsconfig*.json', 'vite.config.ts', '.github/workflows/macos-app.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Build and package
+        run: npm run app:mac
+        env:
+          # electron-builder skips signing on pull requests to protect certificates. Ours is ad hoc: no secret involved.
+          CSC_FOR_PULL_REQUEST: 'true'
+      - name: Signature and architectures
+        run: |
+          app=release/mac-universal/3DSoundViz.app
+          codesign --verify --deep --strict $app
+          lipo $app/Contents/MacOS/3DSoundViz -verify_arch arm64 x86_64
+          lipo $app/Contents/Resources/vjmedia -verify_arch arm64 x86_64
+          plutil -extract LSMinimumSystemVersion raw $app/Contents/Info.plist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 3DSoundViz-macOS
+          path: release/*.dmg
+          compression-level: 0
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+          - os: macos-15-intel
+            softgl: '1' # this runner has no GPU at all, so WebGL has to be drawn by the CPU
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: 3DSoundViz-macOS
+      - name: Install from the .dmg
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/dmg *.dmg
+          cp -R /tmp/dmg/3DSoundViz.app /tmp/
+          hdiutil detach /tmp/dmg
+      - name: Helper on real .mov files
+        shell: bash
+        run: |
+          uname -m
+          h=/tmp/3DSoundViz.app/Contents/Resources/vjmedia
+          for f in h264 prores422 prores4444-alpha; do echo "== $f"; $h tools/macos/fixtures/$f.mov /tmp/$f.mp4 | tail -1; done
+          echo "== hap (must fail)"; ! $h tools/macos/fixtures/hap.mov /tmp/hap.mp4
+      - name: Smoke test of the packaged app
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          SOFTGL: ${{ matrix.softgl }}
+        run: |
+          mkdir -p shots /tmp/pw && npm i --no-audit --no-fund --prefix /tmp/pw playwright-core
+          NODE_PATH=/tmp/pw/node_modules node tools/macos/smoke.mjs /tmp/3DSoundViz.app/Contents/MacOS/3DSoundViz shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-shots-${{ matrix.os }}
+          path: shots
