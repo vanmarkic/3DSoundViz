@@ -22,15 +22,16 @@ const launch = (flags) => pw._electron.launch({ executablePath: exe ? path.resol
 // SOFTGL=1 is for CI machines without a GPU: use the first software renderer that gives a WebGL2 context.
 const soft = ['--no-sandbox', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader']
 const candidates = process.env.SOFTGL
-  ? [['--use-angle=swiftshader'], ['--use-angle=swiftshader-webgl'], ['--use-angle=swiftshader', '--in-process-gpu', '--disable-gpu-sandbox'],
-      ['--use-angle=gl'], ['--use-angle=metal'], ['--disable-gpu']].map((c) => [...soft, ...c])
+  ? [['--use-angle=gl'], ['--use-angle=metal'], ['--disable-gpu'],
+      ['--use-angle=swiftshader-webgl'], ['--use-angle=swiftshader']].map((c) => [...soft, ...c])
   : [[]]
 let app, page, gl
 const errors = []
 for (const flags of candidates) {
-  await app?.close()
+  await app?.close().catch(() => {})
   errors.length = 0
-  app = await launch(flags)
+  app = await launch(flags).catch((e) => { if (!process.env.SOFTGL) throw e })
+  if (!app) { console.log(`renderer ${flags.slice(soft.length).join(' ')}: does not start`); continue }
   page = await app.firstWindow()
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => { if (m.type() === 'error' && !/WebGL context could not/.test(m.text())) console.log('console:', m.text().slice(0, 300)) })
@@ -39,6 +40,7 @@ for (const flags of candidates) {
   if (process.env.SOFTGL) console.log(`renderer ${flags.slice(soft.length).join(' ')}: ${gl ?? 'no WebGL'}`)
   if (gl) break
 }
+if (!app) throw new Error('the app does not start')
 if (gl) {
   await page.waitForFunction(() => window.__vj, null, { timeout: 30000 }).catch(async (e) => {
     console.log('FAIL control room did not start', page.url(), errors)
