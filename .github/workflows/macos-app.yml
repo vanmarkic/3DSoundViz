@@ -49,7 +49,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        include:
+          - os: macos-15
+          - os: macos-15-intel
+            softgl: '1' # this runner has no GPU at all, so WebGL has to be drawn by the CPU
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -75,8 +78,10 @@ jobs:
       - name: Smoke test of the packaged app
         if: ${{ !cancelled() }}
         timeout-minutes: 5
+        env:
+          SOFTGL: ${{ matrix.softgl }}
         run: |
-          mkdir -p shots /tmp/pw && npm i --prefix /tmp/pw playwright-core
+          mkdir -p shots /tmp/pw && npm i --no-audit --no-fund --prefix /tmp/pw playwright-core
           NODE_PATH=/tmp/pw/node_modules node tools/macos/smoke.mjs /tmp/3DSoundViz.app/Contents/MacOS/3DSoundViz shots
       - uses: actions/upload-artifact@v4
         if: always()
