@@ -25,6 +25,7 @@ Live: https://vanmarkic.github.io/3DSoundViz/
 - **Random look** (N) builds a scene on the off-air crossfader group; **Autopilot** (P) crossfades to a new look or a stored clip every 2–32 bars.
 - MIDI learn for faders, buttons and clips (Web MIDI). Keyboard shortcuts (press `?`).
 - Show save/load as JSON; state autosaves in the browser; dropped media is kept in IndexedDB.
+- `.mov` and animated `.gif` import: files the browser cannot play (ProRes, HAP, Animation, HEVC…) are converted locally to silent H.264, 1920 px at most, with [ffmpeg.wasm](https://github.com/ffmpegwasm/ffmpeg.wasm) (its core is GPL-2.0-or-later, 32 MB, downloaded on first use).
 - Undo / redo (Ctrl/Cmd + Z) for layers and FX; “Reset to default” per layer.
 - Precise faders: drag moves from the current value (Shift = fine), click jumps, double-click resets, arrow keys and wheel nudge.
 - Shortcut keys shown on the buttons (hide them from the ☰ menu); Edit and Perform modes.
