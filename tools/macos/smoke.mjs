@@ -17,25 +17,37 @@ const native = process.platform === 'darwin'
 let failed = 0
 const check = (name, ok, info = '') => { if (!ok) failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name} ${info}`) }
 
-const app = await pw._electron.launch({
-  ...(exe ? { executablePath: path.resolve(exe), args: [] } : { executablePath: require('electron'), args: [root] }),
-  // Software WebGL, for CI machines without a GPU.
-  ...(process.env.SOFTGL ? { args: [...(exe ? [] : [root]), '--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] } : {})
-})
-const page = await app.firstWindow()
+const launch = (flags) => pw._electron.launch({ executablePath: exe ? path.resolve(exe) : require('electron'), args: [...(exe ? [] : [root]), ...flags] })
+
+// SOFTGL=1 is for CI machines without a GPU: use the first software renderer that gives a WebGL2 context.
+const soft = ['--no-sandbox', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader']
+const candidates = process.env.SOFTGL
+  ? [['--use-angle=swiftshader'], ['--use-angle=swiftshader-webgl'], ['--use-angle=swiftshader', '--in-process-gpu', '--disable-gpu-sandbox'],
+      ['--use-angle=gl'], ['--use-angle=metal'], ['--disable-gpu']].map((c) => [...soft, ...c])
+  : [[]]
+let app, page, gl
 const errors = []
-page.on('pageerror', (e) => errors.push(e.message))
-page.on('console', (m) => { if (m.type() === 'error') console.log('console:', m.text().slice(0, 300)) })
-await page.waitForFunction(() => window.__vj, null, { timeout: 30000 }).catch(async (e) => {
-  console.log('FAIL control room did not start', page.url(), errors)
-  console.log(await page.evaluate(() => {
-    const g = document.createElement('canvas').getContext('webgl2')
-    return { state: document.readyState, html: document.body?.innerHTML.length, webgl: g ? g.getParameter(g.VERSION) : null }
-  }).catch(String))
-  await page.screenshot({ path: path.join(shots, 'failed.png') }).catch(() => {})
-  await app.close()
-  throw e
-})
+for (const flags of candidates) {
+  await app?.close()
+  errors.length = 0
+  app = await launch(flags)
+  page = await app.firstWindow()
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => { if (m.type() === 'error' && !/WebGL context could not/.test(m.text())) console.log('console:', m.text().slice(0, 300)) })
+  await page.waitForLoadState()
+  gl = await page.evaluate(() => { const g = document.createElement('canvas').getContext('webgl2'); return g && g.getParameter(g.VERSION) })
+  if (process.env.SOFTGL) console.log(`renderer ${flags.slice(soft.length).join(' ')}: ${gl ?? 'no WebGL'}`)
+  if (gl) break
+}
+if (gl) {
+  await page.waitForFunction(() => window.__vj, null, { timeout: 30000 }).catch(async (e) => {
+    console.log('FAIL control room did not start', page.url(), errors)
+    await page.screenshot({ path: path.join(shots, 'failed.png') }).catch(() => {})
+    await app.close()
+    throw e
+  })
+} else if (!process.env.SOFTGL) check('WebGL is available', false)
+else console.log('SKIP everything drawn on screen: this machine cannot create a WebGL context. Only the shell and the .mov bridge are tested.')
 check('control room loads from app://', page.url().startsWith('app://vj/'), page.url())
 check('origin is secure with IndexedDB and MIDI', await page.evaluate(async () => {
   await new Promise((r, j) => { const q = indexedDB.open('smoke'); q.onsuccess = r; q.onerror = j })
@@ -43,10 +55,13 @@ check('origin is secure with IndexedDB and MIDI', await page.evaluate(async () =
 }))
 check('screens can be listed', await page.evaluate(() => window.getScreenDetails().then((d) => d.screens.length > 0, () => false)))
 
-const [out] = await Promise.all([app.waitForEvent('window'), page.getByRole('button', { name: /^Open output/ }).click()])
+let out
+if (gl) {
+;[out] = await Promise.all([app.waitForEvent('window'), page.getByRole('button', { name: /^Open output/ }).click()])
 await out.waitForFunction(() => !document.getElementById('overlay').textContent.startsWith('Waiting'), null, { timeout: 30000 })
 check('output window receives frames', true)
 await page.screenshot({ path: path.join(shots, 'control.png') })
+}
 
 // Convert through the bridge, play the result and read pixels at 25% and 75% of the width.
 await page.evaluate(() => { const i = document.createElement('input'); i.type = 'file'; i.id = 'smoke'; i.style.display = 'none'; document.body.append(i) })
@@ -102,6 +117,7 @@ const imported = async (name) => {
     return ['hvc1', 'avc1'].find((c) => new TextDecoder('latin1').decode(b).includes(c)) ?? '?'
   })
 }
+if (gl) {
 const via = await imported('prores4444-alpha.mov').catch((e) => e.message)
 check('ProRes 4444 import reaches the engine', via === (native ? 'hvc1' : 'avc1'), via)
 const viaHap = await imported('hap.mov').catch((e) => e.message)
@@ -110,7 +126,8 @@ await page.waitForTimeout(1000)
 await page.screenshot({ path: path.join(shots, 'imported.png') })
 check('no page errors', errors.length === 0, errors.join(' | '))
 await out.close()
+}
 await page.waitForTimeout(500)
 await app.close()
-console.log(failed ? `${failed} failed` : 'all passed')
+console.log(failed ? `${failed} failed` : gl ? 'all passed' : 'passed, without the WebGL checks')
 process.exit(failed ? 1 : 0)
