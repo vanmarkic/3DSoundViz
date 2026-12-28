@@ -207,7 +207,8 @@ void main() {
   if (ar > uTexAspect) p.y *= uTexAspect / ar; else p.x *= ar / uTexAspect;
   p /= 1.0 + uP.x * 2.0 + uP.w * uAudio.y * 0.5;
   vec2 uv = p + 0.5;
-  vec3 c = texture2D(uTex, uv).rgb * uHasTex;
+  vec4 t = texture2D(uTex, uv);
+  vec3 c = t.rgb * t.a * uHasTex; // transparent becomes black, which the blend modes and luma key treat as empty
   c = (c - 0.5) * (uP.z * 2.0) + 0.5;
   float l = dot(c, vec3(0.299, 0.587, 0.114));
   if (uP.y > 0.001) c *= smoothstep(uP.y - 0.05, uP.y + 0.05, l);

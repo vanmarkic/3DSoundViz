@@ -1,6 +1,7 @@
 // Media import: keep what the browser plays, convert the rest (ProRes, HAP, Animation, HEVC… and animated GIF)
 // to an H.264 MP4 the engine can seek in. ffmpeg.wasm (about 32 MB) is only fetched when a file needs it.
 import type { FFmpeg } from '@ffmpeg/ffmpeg'
+import { nativeConvert } from './native'
 import coreURL from '@ffmpeg/core?url'
 import wasmURL from '@ffmpeg/core/wasm?url'
 
@@ -54,6 +55,8 @@ export function isAnimatedGif(b: Uint8Array): boolean {
 
 /** Convert to a silent H.264 MP4. Progress goes from 0 to 1. Rejects when the file cannot be read or on abort. */
 export async function convert(file: File, onProgress?: (p: number) => void, signal?: AbortSignal): Promise<File> {
+  const native = await nativeConvert(file, onProgress, signal) // macOS app only
+  if (native) return native
   const { FFmpeg } = await import('@ffmpeg/ffmpeg')
   signal?.throwIfAborted()
   const ff: FFmpeg = new FFmpeg() // one per file: ending it is the only way to give its memory back

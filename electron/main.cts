@@ -17,6 +17,7 @@ const HELPER = app.isPackaged
   : path.join(__dirname, '../native/macos/bin/vjmedia')
 const MEDIA_DIR = path.join(app.getPath('temp'), `3dsoundviz-${process.pid}`)
 const converted = new Map<string, string>()
+const jobs = new Map<string, AbortController>()
 
 // A real origin (not file://) so IndexedDB, BroadcastChannel, Web MIDI and module scripts work.
 protocol.registerSchemesAsPrivileged([
@@ -123,10 +124,16 @@ function media() {
     mkdirSync(MEDIA_DIR, { recursive: true })
     const id = `${randomUUID()}.mp4`
     const out = path.join(MEDIA_DIR, id)
-    const r = await convertWithHelper(HELPER, input, out, (p) => { if (!e.sender.isDestroyed()) e.sender.send('media:progress', job, p) })
+    const ctl = new AbortController()
+    jobs.set(job, ctl)
+    const r = await convertWithHelper(HELPER, input, out, (p) => { if (!e.sender.isDestroyed()) e.sender.send('media:progress', job, p) }, ctl.signal)
+    jobs.delete(job)
     if (r.status !== 'converted') { rmSync(out, { force: true }); return r }
     converted.set(id, out)
     return { ...r, url: `${ORIGIN}/__media/${id}` }
+  })
+  ipcMain.handle('media:cancel', (e, job: unknown) => {
+    if (isOurs(e.senderFrame?.url) && typeof job === 'string') jobs.get(job)?.abort()
   })
   ipcMain.handle('media:release', (e, url: unknown) => {
     if (!isOurs(e.senderFrame?.url) || typeof url !== 'string') return
@@ -144,5 +151,8 @@ else {
     powerSaveBlocker.start('prevent-display-sleep')
   })
   app.on('window-all-closed', () => app.quit())
-  app.on('will-quit', () => rmSync(MEDIA_DIR, { recursive: true, force: true }))
+  app.on('will-quit', () => {
+    for (const j of jobs.values()) j.abort()
+    rmSync(MEDIA_DIR, { recursive: true, force: true })
+  })
 }

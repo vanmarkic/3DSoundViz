@@ -46,7 +46,7 @@ const convert = async (name) => {
     const f = document.getElementById('smoke').files[0]
     let ticks = 0
     const t0 = performance.now()
-    const r = await window.vjNative.convert(f, () => ticks++)
+    const r = await window.vjNative.convert(f, 'smoke', () => ticks++)
     const ms = Math.round(performance.now() - t0)
     const blob = r.status === 'converted' ? await (await fetch(r.url)).blob() : f
     if (r.url) {
@@ -81,6 +81,23 @@ if (native) {
   check('ProRes 4444 converts', a.status === 'converted' && a.played && a.alpha === true, JSON.stringify(a))
   check('ProRes 4444 keeps transparency', !!a.px && a.px[0][3] > 215 && a.px[1][3] < 40, JSON.stringify(a.px))
 }
+
+// The whole import path, from the media set to the engine. hvc1 proves AVFoundation did it: ffmpeg.wasm writes avc1.
+const imported = async (name) => {
+  const before = await page.evaluate(() => window.__vj.engine.media.size)
+  await page.locator('#mediaset input[type=file]').setInputFiles(fixture(name))
+  await page.waitForFunction((n) => { const m = [...window.__vj.engine.media.values()]; return m.length > n && m.at(-1).el.videoWidth > 0 }, before, { timeout: 60000 })
+  return page.evaluate(async () => {
+    const b = await (await fetch([...window.__vj.engine.media.values()].at(-1).el.src)).arrayBuffer()
+    return ['hvc1', 'avc1'].find((c) => new TextDecoder('latin1').decode(b).includes(c)) ?? '?'
+  })
+}
+const via = await imported('prores4444-alpha.mov').catch((e) => e.message)
+check('ProRes 4444 import reaches the engine', via === (native ? 'hvc1' : 'avc1'), via)
+const viaHap = await imported('hap.mov').catch((e) => e.message)
+check('HAP import falls back to ffmpeg.wasm', viaHap === 'avc1', viaHap)
+await page.waitForTimeout(1000)
+await page.screenshot({ path: path.join(shots, 'imported.png') })
 check('no page errors', errors.length === 0, errors.join(' | '))
 await out.close()
 await page.waitForTimeout(500)

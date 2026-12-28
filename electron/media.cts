@@ -6,9 +6,9 @@ export type ConvertResult =
   | { status: 'unsupported'; reason: string }
 
 /** Run the AVFoundation helper. It prints one JSON object per line: progress, then a final status. */
-export function convertWithHelper(helper: string, input: string, output: string, onProgress: (p: number) => void): Promise<ConvertResult> {
+export function convertWithHelper(helper: string, input: string, output: string, onProgress: (p: number) => void, signal?: AbortSignal): Promise<ConvertResult> {
   return new Promise((resolve) => {
-    const child = spawn(helper, [input, output], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(helper, [input, output], { stdio: ['ignore', 'pipe', 'pipe'], signal })
     let buf = ''
     let err = ''
     let result: ConvertResult | null = null

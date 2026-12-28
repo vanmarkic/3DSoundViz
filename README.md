@@ -51,7 +51,7 @@ Deployment: pushing to `master` runs `.github/workflows/deploy.yml`, which build
 
 `electron/` wraps the same web build in a Mac app (Apple Silicon, macOS 13+). On top of the web version:
 
-- ProRes and other `.mov` files that Chromium cannot play are converted on import by AVFoundation (`native/macos/vjmedia.swift`) to H.264, or to HEVC with alpha when the file is transparent. HAP and DXV are not readable by AVFoundation.
+- ProRes and other `.mov` files that Chromium cannot play are converted on import by AVFoundation (`native/macos/vjmedia.swift`) to H.264, or to HEVC with alpha when the file is transparent. What AVFoundation cannot read (HAP) goes through ffmpeg.wasm, like on the web.
 - The output goes fullscreen by itself on a second screen, windows are never throttled in the background, and the display does not sleep.
 
 ```sh
