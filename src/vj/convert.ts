@@ -56,7 +56,8 @@ export function isAnimatedGif(b: Uint8Array): boolean {
 /** Convert to a silent H.264 MP4. Progress goes from 0 to 1. Rejects when the file cannot be read or on abort. */
 export async function convert(file: File, onProgress?: (p: number) => void, signal?: AbortSignal): Promise<File> {
   const native = await nativeConvert(file, onProgress, signal) // macOS app only
-  if (native) return native
+  // HEVC with alpha needs a hardware decoder that some Intel Macs lack: then make a plain H.264 below
+  if (native && (await canPlay(native))) return native
   const { FFmpeg } = await import('@ffmpeg/ffmpeg')
   signal?.throwIfAborted()
   const ff: FFmpeg = new FFmpeg() // one per file: ending it is the only way to give its memory back
