@@ -16,5 +16,8 @@ export default defineConfig({
       output: { manualChunks: { three: ['three'] } }
     }
   },
+  // ffmpeg.wasm starts its own module worker; pre-bundling breaks that in dev
+  optimizeDeps: { exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/core'] },
+  worker: { format: 'es' },
   server: { port: 5173 }
 })

@@ -7,6 +7,7 @@ import { Midi } from '../midi'
 import { Stem, STEM_FEATS, loadStemConfs, saveStemConfs } from '../stems'
 import { LiveLink } from '../live'
 import { putMedia, deleteMedia, allMedia } from '../store'
+import { asMedia, needsConversion, convert } from '../convert'
 import { DEFAULT_CODE, GENERATORS, genById } from '../gen'
 import { parseIsf, isfNorm, isfValue, ISF_EXAMPLE } from '../isf'
 import {
@@ -1527,7 +1528,7 @@ function updateScrub() {
 
 function mediaPool() {
   const box = el('div', { class: 'pool' })
-  const input = el('input', { type: 'file', accept: 'video/*,image/*', multiple: true, style: { display: 'none' } }) as HTMLInputElement
+  const input = el('input', { type: 'file', accept: 'video/*,image/*,.mov,.gif', multiple: true, style: { display: 'none' } }) as HTMLInputElement
   input.addEventListener('change', () => { addFiles([...(input.files ?? [])]) })
   const drop = el('div', { class: 'drop' }, 'Drop videos / images here or ', button('browse…', () => input.click(), undefined, 'small'), input)
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over') })
@@ -1567,19 +1568,74 @@ function mediaPool() {
 }
 
 async function addFiles(files: File[], slot?: number, toLayer = true) {
+  const target = show.selected
+  const content = () => L().gen + L().mediaId
+  const before = content()
   let last = ''
-  for (const f of files) {
-    if (!/^(video|image)\//.test(f.type)) { toast(`Skipped ${f.name}: not a video or image`); continue }
-    const id = `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
-    registerMedia(id, f.name, f)
-    placeInMediaSet(id, slot)
-    if (slot !== undefined) slot++
-    last = id
-    try { await putMedia({ id, name: f.name, blob: f }) } catch { toast('Could not store media for next session (storage full?)') }
+  const later: { f: File; slot?: number }[] = []
+  for (const [k, raw] of files.entries()) {
+    const at = slot === undefined ? undefined : slot + k
+    const f = asMedia(raw)
+    if (!f) { toast(`Skipped ${raw.name}: not a video or image`); continue }
+    if (await needsConversion(f)) later.push({ f, slot: at })
+    else last = await addMedia(f.name, f, at)
   }
   if (last && toLayer) loadMedia(last)
   else renderInspector()
   renderMediaSet()
+  if (!later.length) return
+
+  const converted = await convertAll(later)
+  // a conversion can take minutes: only fill the layer if nothing moved there meanwhile
+  if (converted && toLayer && !last && show.selected === target && content() === before) loadMedia(converted)
+  renderMediaSet()
+}
+
+async function addMedia(name: string, blob: Blob, slot?: number) {
+  const id = `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+  registerMedia(id, name, blob)
+  placeInMediaSet(id, slot)
+  try { await putMedia({ id, name, blob }) } catch { toast('Could not store media for next session (storage full?)') }
+  return id
+}
+
+// Conversions run one at a time, in a worker; the show keeps running.
+let converting: { text: string; cancel: () => void } | null = null
+let waiting = 0
+let convQueue: Promise<unknown> = Promise.resolve()
+function convertAll(jobs: { f: File; slot?: number }[]): Promise<string> {
+  waiting += jobs.length
+  toast(jobs.length > 1 ? `Converting ${jobs.length} files. They appear in the Media set when ready.` : `Converting “${jobs[0].f.name}”. It appears in the Media set when ready.`)
+  const run = convQueue.then(async () => {
+    let last = ''
+    for (const { f, slot } of jobs) {
+      const ctl = new AbortController()
+      const progress = (p: number) => {
+        converting = { text: `${Math.round(p * 100)}% ${f.name}${waiting > 1 ? ` (+${waiting - 1})` : ''}`, cancel: () => ctl.abort() }
+        showConverting()
+      }
+      progress(0)
+      try {
+        last = await addMedia(f.name, await convert(f, progress, ctl.signal), slot)
+        toast(`“${f.name}” is ready in the Media set`)
+      } catch (e: any) {
+        toast(ctl.signal.aborted ? `Cancelled “${f.name}”` : `Could not convert “${f.name}”: ${e?.message ?? e}`)
+      }
+      waiting--
+      converting = null
+      renderMediaSet()
+    }
+    return last
+  })
+  convQueue = run
+  return run
+}
+function showConverting() {
+  const box = msEl.querySelector('.ms-conv') as HTMLElement | null
+  if (!box) return
+  box.hidden = !converting
+  box.querySelector('span')!.textContent = converting?.text ?? ''
+  box.title = converting ? `Converting ${converting.text}` : ''
 }
 
 function registerMedia(id: string, name: string, blob: Blob) {
@@ -1676,7 +1732,7 @@ async function removeMedia(id: string) {
   renderInspector(); renderMediaSet()
 }
 const msEl = document.getElementById('mediaset')!
-const msFile = el('input', { type: 'file', accept: 'video/*,image/*', multiple: true, style: { display: 'none' } }) as HTMLInputElement
+const msFile = el('input', { type: 'file', accept: 'video/*,image/*,.mov,.gif', multiple: true, style: { display: 'none' } }) as HTMLInputElement
 let msTarget = 0
 msFile.addEventListener('change', () => { addFiles([...(msFile.files ?? [])], msTarget, false); msFile.value = '' })
 const safeBtn = toggle('off-air', () => safeLoad, (v) => { safeLoad = v; localStorage.setItem('vj3d.safeload', v ? '1' : '0') }, undefined, 'ms-safe')
@@ -1692,6 +1748,8 @@ function renderMediaSet() {
   }
   msEl.append(el('div', { class: 'ms-head', title: 'Media set: drop videos or images on a slot. Click a slot to load it into the selected layer. Shift + 1…8 loads slot 1…8 of this page.' },
     el('h4', {}, 'Media set'), el('span', { class: 'hint' }, `click → layer ${show.selected + 1}`), safeBtn, pages), msFile)
+  msEl.append(el('div', { class: 'ms-conv', hidden: true }, el('span', {}), button('✕', () => converting?.cancel(), undefined, 'small')))
+  showConverting()
   const grid = el('div', { class: 'ms-grid' })
   for (let k = 0; k < MS_PAGE; k++) {
     const idx = msPage * MS_PAGE + k
